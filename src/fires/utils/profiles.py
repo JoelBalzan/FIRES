@@ -2,23 +2,26 @@ import numpy as np
 
 
 def boxcar_width(profile, frac=0.95):
+    """
+    Narrowest window (start, end) holding frac of the total flux. For each start, end is the
+    first bin where the cumulative flux reaches the start's flux plus frac of the total.
+    Returns (0, n-1) when no narrower window qualifies.
+    """
     prof = np.nan_to_num(np.squeeze(profile))
     n = len(prof)
+    if n == 0:
+        return 0, n - 1
     target_flux = frac * np.sum(prof)
     cumsum = np.cumsum(prof)
-    min_width = n
-    best_start, best_end = 0, n-1
-    for start in range(n):
-        start_flux = cumsum[start-1] if start > 0 else 0
-        target_end_flux = start_flux + target_flux
-        end_indices = np.where(cumsum >= target_end_flux)[0]
-        if len(end_indices) > 0:
-            end = end_indices[0]
-            width = end - start + 1
-            if width < min_width:
-                min_width = width
-                best_start, best_end = start, end
-    return best_start, best_end
+    start_flux = np.concatenate(([0.0], cumsum[:-1]))
+    # The first index where cumsum >= t is the first index where its running maximum >= t;
+    # the running maximum is monotonic, so all starts can be searched at once.
+    ends = np.searchsorted(np.maximum.accumulate(cumsum), start_flux + target_flux, side='left')
+    widths = np.where(ends < n, ends - np.arange(n) + 1, n)
+    best = int(np.argmin(widths))
+    if widths[best] >= n:
+        return 0, n - 1
+    return best, ends[best]
 
 
 def make_onpulse_mask(n_time, left, right):
