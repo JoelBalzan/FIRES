@@ -685,7 +685,7 @@ def plot_pa_profile(fname, outdir, tsdata, time_ms, save, figsize, show_plots, e
 
 	# Scatter points and error bars (mirror lvpa style)
 	ax.scatter(time_ms, phits, c='black', s=6, zorder=3)
-	ax.errorbar(time_ms, pa_deg, yerr=pa_err_deg, fmt='none',
+	ax.errorbar(time_ms, phits, yerr=pa_err_deg, fmt='none',
 				ecolor='black', elinewidth=0.6, capsize=1, zorder=2)
 
 	if xlim is not None:
