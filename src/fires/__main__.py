@@ -153,9 +153,6 @@ def main():
         description="FIRES: The Fast, Intense Radio Emission Simulator. Simulate Fast Radio Bursts (FRBs) with scattering and polarisation effects",
         formatter_class=argparse.RawTextHelpFormatter,
     )
-    if len(sys.argv) == 1:
-        parser.print_help()
-        return 0
     parser.add_argument(
         "--config-dir", type=str,
         help="Path to fires.toml or directory containing fires.toml (required)."
@@ -263,6 +260,9 @@ def main():
         "--obs-params", type=str, default=None, metavar="",
         help="Path to parameters file for observational data."
     )
+    if len(sys.argv) == 1:
+        parser.print_help()
+        return 0
     args = parser.parse_args()
 
     LOG = setup_logging(args.verbose)
