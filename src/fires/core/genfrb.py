@@ -271,7 +271,7 @@ def _process_obs_task(task, plot_mode, target_snr=None, baseline_correct=None,
     dspec, freq_mhz, time_ms, dspec_params_local = _load_obs(
         obs_data, obs_params, gauss_file, sim_file, scint_file, t_scrunch, f_scrunch
     )
-    scatter_idx = dspec_params_local.sc_idx
+    scatter_idx = float(dspec_params_local.prop_dict['scattering_index'])
     ref_freq = dspec_params_local.ref_freq_mhz
     sefd = dspec_params_local.sefd
     t_res = dspec_params_local.time_res_ms
@@ -279,7 +279,7 @@ def _process_obs_task(task, plot_mode, target_snr=None, baseline_correct=None,
     dspec = scatter_loaded_dspec(dspec, freq_mhz, time_ms, var, scatter_idx, ref_freq)
     gdict = dspec_params_local.gdict
     intrinsic_width_bins = gdict["width"][0] / t_res
-    if var > 0:
+    if var > 0 and baseline_correct is not None:
         dspec = correct_baseline(dspec, intrinsic_width_bins, buffer_frac, baseline_correct,
                                  requires_multiple_frb, dspec_params_local)
     sefd = scale_dspec_to_target_snr("analytic", target_snr, dspec_params_local, dspec,
