@@ -242,12 +242,11 @@ def wrap_pa_deg(pa):
 	return w
 
 
-def scatter_loaded_dspec(dspec, freq_mhz, time_ms, tau, sc_idx, ref_freq_mhz):
-	dspec_scattered = dspec.copy()
+def scatter_loaded_dspec(dspec, freq_mhz, time_ms, tau, sc_idx, ref_freq_mhz, screen="thin"):
+	"""Scatter a loaded dspec with tau(f) = tau * (f / ref_freq)**sc_idx (sc_idx < 0, e.g. -4)."""
 	time_res_ms = np.median(np.diff(time_ms))
-	tau_cms = tau * (freq_mhz / ref_freq_mhz) ** (-sc_idx)
-	dspec_scattered = scatter_dspec(dspec_scattered, time_res_ms, tau_cms)
-	return dspec_scattered
+	tau_cms = tau * (freq_mhz / ref_freq_mhz) ** sc_idx
+	return scatter_dspec(dspec.copy(), time_res_ms, tau_cms, screen=screen or "thin")
 
 
 def scatter_dspec(dspec, time_res_ms, tau_cms, pad_factor=5, screen="thin", drm_dt=0.0, freq_mhz=None):

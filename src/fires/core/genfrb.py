@@ -451,7 +451,8 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
             snr, (left, right) = snr_onpulse(dspec_params, I_time, frac=0.95, buffer_frac=buffer_frac)
             logging.info(f"Loaded data S/N: {snr:.2f}, on-pulse window: {left}-{right} ({time_ms[left]:.2f}-{time_ms[right]:.2f} ms)")
             if tau[0] > 0:
-                dspec = scatter_loaded_dspec(dspec, freq_mhz, time_ms, tau[0], scatter_idx, ref_freq)
+                dspec = scatter_loaded_dspec(dspec, freq_mhz, time_ms, tau[0], scatter_idx, ref_freq,
+                                             screen=prop_params['scattering_screen'])
             if sefd > 0:
                 dspec, _, snr = add_noise(
                     dspec_params, dspec=dspec, sefd=sefd, f_res=f_res, t_res=t_res,
