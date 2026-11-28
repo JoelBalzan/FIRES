@@ -578,7 +578,11 @@ def plot_ilv_pa_ds(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fn
 	axs[0].errorbar(time_ms[mask_pa], phits[mask_pa], yerr=pa_err_deg[mask_pa],
 					fmt='none', ecolor='black', elinewidth=0.5, capsize=1, zorder=7)
 	axs[0].set_xlim(time_ms[0], time_ms[-1])
-	axs[0].set_ylim(np.min(phits[mask_pa])-10, np.max(phits[mask_pa])+10)
+	if np.any(mask_pa):
+		axs[0].set_ylim(np.min(phits[mask_pa])-10, np.max(phits[mask_pa])+10)
+	else:
+		logger.warning("No PA points with error < 5 deg; showing the full PA range.")
+		axs[0].set_ylim(-90, 90)
 	axs[0].set_ylabel(r"$\psi$ [deg.]")
 	axs[0].tick_params(axis='x', labelbottom=False)
 	axs[0].yaxis.set_major_locator(ticker.MaxNLocator(nbins=3, prune='both'))
