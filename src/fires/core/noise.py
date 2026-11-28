@@ -111,7 +111,7 @@ def baseline_stats_from_offpulse(profile, offpulse_mask, subtract_baseline=True,
 def apply_baseline_correction(dspec, offpulse_mask, mode="median"):
     if dspec is None or dspec.ndim != 3 or dspec.shape[0] != 4:
         raise ValueError("dspec must have shape (4, nf, nt)")
-    nf, nt = dspec.shape[1], dspec.shape[2]
+    nt = dspec.shape[2]
     off = np.asarray(offpulse_mask, dtype=bool)
     if off.size != nt:
         raise ValueError(f"offpulse_mask has wrong length {off.size}; expected {nt}")

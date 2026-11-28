@@ -1,7 +1,5 @@
 import logging
 
-import numpy as np
-
 from fires.core.rm import estimate_rm, rm_correct_dspec, rm_synth
 from fires.core.dspec import (compute_segments, format_global_stats,
                                pa_variance_deg2, print_global_stats,

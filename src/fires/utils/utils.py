@@ -19,7 +19,6 @@ from collections import namedtuple
 from typing import NamedTuple
 
 import numpy as np
-from scipy.optimize import curve_fit
 
 #	--------------------------	Logging setup	---------------------------
 LOG_NAME = "FIRES"
