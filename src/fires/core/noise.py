@@ -44,13 +44,7 @@ def compute_required_sefd(dspec_params, dspec_clean, freq_mhz, target_snr,
         raise ValueError("target_snr must be > 0")
     profile = np.nansum(dspec_clean[0], axis=0)
     left, right = boxcar_width(profile, frac=0.95)
-    init_width_bins = dspec_params.gdict["width"][0] / dspec_params.time_res_ms
-    buffer_bins = int(float(buffer_frac) * init_width_bins) if buffer_frac is not None else 0
     on_mask = make_onpulse_mask(profile.size, left, right)
-    off_mask = np.zeros(profile.size, dtype=bool)
-    end_off = max(0, left - buffer_bins - 1)
-    if end_off >= 0:
-        off_mask[:end_off + 1] = True
     F_on = float(np.nansum(profile[on_mask]))
     N_on = int(on_mask.sum())
     N_chan = dspec_clean.shape[1]

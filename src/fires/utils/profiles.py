@@ -53,7 +53,8 @@ def on_off_pulse_masks_from_profile(profile, intrinsic_width_bins, frac=0.95, bu
     buffer_bins = int(float(buffer_frac) * intrinsic_width_bins) if buffer_frac is not None else 0
     on_mask = make_onpulse_mask(n, left, right)
     off_mask = np.zeros(n, dtype=bool)
-    end_off = max(0, left - buffer_bins - 1)
+    # Off-pulse: the bins before the on-pulse window less the buffer (none if the pulse starts too early)
+    end_off = left - buffer_bins - 1
     if end_off >= 0:
         off_mask[0:end_off + 1] = True
     return on_mask, off_mask, (left, right)
