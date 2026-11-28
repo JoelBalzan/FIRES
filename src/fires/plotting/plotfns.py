@@ -26,7 +26,7 @@ from fires.core.basicfns import (on_off_pulse_masks_from_profile,
 from fires.plotting.plot_helper import (draw_plot_text, get_plot_param,
                                         get_pub_col, pub_figsize,
                                         pub_grid_figsize, savefig)
-from fires.utils.utils import normalise_freq_window, normalise_phase_window
+from fires.utils.utils import normalise_phase_window
 
 logger = logging.getLogger(__name__)
 #	----------------------------------------------------------------------------------------------------------
@@ -136,12 +136,7 @@ def plot_stokes(fname, outdir, dspec, iquvt, fmhzarr, tmsarr, save, figsize,
 			ax.yaxis.label.set_color('white')
 
 	fig.tight_layout()
-	if show_plots:
-		plt.show()
-	if save:
-		out_path = os.path.join(outdir, fname + "_stokes." + extension)
-		savefig(out_path, dpi=600, bbox_inches='tight', fig=fig)
-		logging.info("Saved figure to %s \n" % out_path)
+	_show_and_save(fig, show_plots, save, os.path.join(outdir, fname + "_stokes." + extension))
 
 
 def plot_qu(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fname, outdir,
@@ -203,22 +198,12 @@ def plot_qu(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fname, ou
 		draw_plot_text(ax, display_text, 'general', plot_config)
 
 	if fname == "FRB_250607_htr":
-		for index, colour in (
-			(321, '#ffb000'),
-			(482, '#ffb000'),
-			(491, '#785ef0'),
-			(880, '#785ef0'),
-		):
-			index = min(max(int(round(index / t_scrunch)), 0), time_ms.size - 1)
-			for ax in axs:
-				ax.axvline(
-					time_ms[index],
-					color=colour,
-					linestyle='--',
-					linewidth=0.8,
-					alpha=0.9,
-					zorder=5,
-				)
+		# Mark the edges of the hand-picked components
+		for (lo, hi), colour, _ in _COMPONENT_WINDOWS[fname]:
+			for raw_index in (lo, hi):
+				index = _scrunched_index(raw_index, t_scrunch, time_ms.size)
+				for ax in axs:
+					ax.axvline(time_ms[index], color=colour, linestyle='--', linewidth=0.8, alpha=0.9, zorder=5)
 
 	ax_dspec = axs[1]
 	ax_dspec.set_xlabel("Time [ms]")
@@ -240,12 +225,7 @@ def plot_qu(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fname, ou
 	cbar = fig.colorbar(im, cax=cbar_ax)
 	cbar.set_label("Normalised Stokes parameter" if normalise else r"Polarised Intensity [arb.]")
 
-	if show_plots:
-		plt.show()
-	if save:
-		out_path = os.path.join(outdir, fname + f"_t_{tau[0]}" + "_QU." + extension)
-		savefig(out_path, dpi=600, bbox_inches='tight', fig=fig)
-		logging.info("Saved figure to %s \n" % out_path)
+	_show_and_save(fig, show_plots, save, os.path.join(outdir, fname + f"_t_{tau[0]}" + "_QU." + extension))
 
 
 #	----------------------------------------------------------------------------------------------------------
@@ -325,634 +305,346 @@ def plot_dpa(fname, outdir, noise_stokes, frbdat, tmsarr, ntp, save, figsize, sh
 	ax1.set_ylabel(r'Rate (deg / ms)')
 	ax1.yaxis.set_label_coords(-0.12, 0.5)
 	
-	if show_plots:
-		plt.show()
-
-	if save==True:
-		out_path = os.path.join(outdir, fname + "_dpa." + extension)
-		savefig(out_path, dpi=600, bbox_inches='tight', fig=fig)
-		logging.info("Saved figure to %s \n" % (out_path))
+	_show_and_save(fig, show_plots, save,os.path.join(outdir, fname + "_dpa." + extension))
 
 
 #	----------------------------------------------------------------------------------------------------------
 
-def plot_lv(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fname, outdir, tsdata, figsize, tau, show_plots, extension, 
+# Hand-picked emission components (raw time-bin windows, colour, label x-offset in ms) marked on
+# the LV profile, and on the QU panels for FRB 250607, for specific bursts in the paper figures.
+_COMPONENT_WINDOWS = {
+	"FRB_190611_htr": (((56, 68), '#ffb000', 0.0), ((127, 147), '#785ef0', 0.0)),
+	"FRB_210407_htr": (((151, 378), '#ffb000', 0.0), ((381, 623), '#785ef0', 0.0)),
+	"FRB_250607_htr": (((321, 482), '#ffb000', 0.0), ((491, 880), '#785ef0', -0.15)),
+}
+
+
+def _scrunched_index(raw_index, t_scrunch, n_time):
+	"""Time-bin index after scrunching by t_scrunch, clipped to [0, n_time - 1]."""
+	return min(max(int(round(raw_index / t_scrunch)), 0), n_time - 1)
+
+
+def _annotate_components(ax, fname, I, time_ms, t_scrunch):
+	"""Shade and label (C_1, C_2, ...) the hand-picked component windows of a known burst."""
+	windows = _COMPONENT_WINDOWS.get(fname)
+	if windows is None:
+		return
+	for (lo, hi), colour, _ in windows:
+		left_idx = _scrunched_index(lo, t_scrunch, time_ms.size)
+		right_idx = _scrunched_index(hi, t_scrunch, time_ms.size)
+		if left_idx < right_idx:
+			ax.axvspan(time_ms[left_idx], time_ms[right_idx], color=colour, alpha=0.15, zorder=0)
+	label_y = 0.82 * np.nanmax(I) if np.any(np.isfinite(I)) else 0
+	for n, ((lo, _), _, dx) in enumerate(windows, start=1):
+		ax.text(time_ms[min(int(round(lo / t_scrunch)), time_ms.size - 1)] + dx,
+				label_y, rf'$C_{n}$', fontsize=10, fontweight='bold',
+				color='black', ha='left', va='bottom', zorder=10)
+
+
+def _log_window_stats(dspec_params, segments):
+	"""Log V(psi), L/I and V/I for the requested phase window, and the global on/off-pulse stats."""
+	phase_win = getattr(dspec_params, "phase_window", None)
+	phase_key = normalise_phase_window(phase_win, "segments") if phase_win else "total"
+	window = segments["phase"].get(phase_key, {})
+	logging.info("Var(psi) [%s]: %.3f deg^2  | L/I=%.3f  V/I=%.3f", phase_key,
+				 window.get("Vpsi", np.nan), window.get("Lfrac", np.nan), window.get("Vfrac", np.nan))
+	print_global_stats(segments["global"], logger=True)
+
+
+def _fwhm_bounds(I):
+	"""(left, right) time bins where I first drops to half its peak on each side, or None."""
+	if not np.any(np.isfinite(I)):
+		logger.warning("Cannot estimate FWHM: I profile has no finite values.")
+		return None
+	peak_idx = int(np.nanargmax(I))
+	peak_val = I[peak_idx]
+	if not (np.isfinite(peak_val) and peak_val > 0):
+		logger.warning("Cannot estimate FWHM: non-finite or non-positive I peak.")
+		return None
+	half_max = 0.5 * peak_val
+	left_idx = peak_idx
+	while left_idx > 0:
+		if not np.isfinite(I[left_idx]) or I[left_idx] <= half_max:
+			break
+		left_idx -= 1
+	right_idx = peak_idx
+	while right_idx < (I.size - 1):
+		if not np.isfinite(I[right_idx]) or I[right_idx] <= half_max:
+			break
+		right_idx += 1
+	if left_idx < peak_idx and right_idx > peak_idx:
+		return (left_idx, right_idx)
+	return None
+
+
+def _profile_figure(nrows, height_ratios, figsize, wide_right):
+	"""Stacked profile + dynamic-spectrum figure; leaves room on the right for the spectrum panel."""
+	if figsize is None:
+		figsize = pub_grid_figsize(nrows, ncol=get_pub_col())
+	fig, axs = plt.subplots(nrows=nrows, ncols=1, sharex=True, height_ratios=height_ratios,
+							figsize=figsize, gridspec_kw={"hspace": 0.0})
+	fig.set_constrained_layout(False)
+	fig.subplots_adjust(hspace=0.0, right=0.86 if wide_right else 0.98, top=0.98, bottom=0.08)
+	return fig, axs
+
+
+def _plot_ilv(ax, time_ms, I, L, V):
+	"""I, L and V profiles with a zero line."""
+	ax.hlines(0, time_ms[0], time_ms[-1], color='Gray', lw=0.5)
+	ax.plot(time_ms, I, markersize=1, label='I', color='Black', linewidth=0.8)
+	ax.plot(time_ms, L, markersize=1, label='L', color='Red', linewidth=0.5, alpha=0.8)
+	ax.plot(time_ms, V, markersize=1, label='V', color='Blue', linewidth=0.5, alpha=0.8)
+	ax.yaxis.set_major_locator(ticker.MaxNLocator(nbins=3, prune='both'))
+	ax.xaxis.set_major_locator(ticker.MaxNLocator(nbins=7, prune='both'))
+	ax.tick_params(axis='x', labelbottom=False)
+	ax.grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
+
+
+def _shade_on_off(ax, I, time_ms, dspec_params, buffer_frac, show_onpulse, show_offpulse):
+	"""Highlight the on-pulse window and/or the off-pulse bins."""
+	if not (show_onpulse or show_offpulse):
+		return
+	init_width = dspec_params.gdict["width"][0] / dspec_params.time_res_ms
+	_, off_mask, (left, right) = on_off_pulse_masks_from_profile(I, init_width, frac=0.95, buffer_frac=buffer_frac)
+	if show_onpulse:
+		ax.axvspan(time_ms[left], time_ms[right], color='lightblue', alpha=0.35, zorder=0)
+	if show_offpulse:
+		ax.fill_between(time_ms, 0, 1, where=off_mask, color='lightcoral', alpha=0.15,
+						transform=ax.get_xaxis_transform(), zorder=0, label='Off-pulse')
+
+
+def _plot_dspec_panel(ax, dspec_I, time_ms, freq_mhz, cmap, plot_config, noise_spec):
+	"""Stokes I dynamic spectrum with white in-ticks and readable labels."""
+	ax.imshow(dspec_I, aspect='auto', interpolation='none', origin='lower', cmap=cmap,
+			  norm=_dynamic_spectrum_norm(dspec_I, plot_config, noise_spec=noise_spec),
+			  extent=[time_ms[0], time_ms[-1], freq_mhz[0], freq_mhz[-1]])
+	ax.set_xlabel("Time [ms]")
+	ax.set_ylabel("Freq. [MHz]")
+	ax.yaxis.set_major_locator(ticker.MaxNLocator(nbins=5, prune='both'))
+	ax.xaxis.set_major_locator(ticker.MaxNLocator(nbins=5, prune='both'))
+	ax.tick_params(axis='both', which='major', colors='white', labelcolor='black')
+	ax.tick_params(axis='both', which='minor', colors='white')
+	ax.tick_params(axis='x', labelbottom=True)
+
+
+def _hide_y_labels(axs):
+	"""Hide y labels and tick labels (white on white) while keeping the layout."""
+	for ax in axs:
+		ax.yaxis.label.set_color('white')
+		ax.tick_params(axis='y', labelcolor='white')
+
+
+def _add_fwhm_spectrum(fig, ax_dspec, dspec_I, fwhm_bounds, freq_mhz, hide_y_axes):
+	"""Side panel with the spectrum averaged over the FWHM time window, right of ax_dspec."""
+	fwhm_left, fwhm_right = fwhm_bounds
+	spec = np.nanmean(dspec_I[:, fwhm_left:fwhm_right + 1], axis=1)
+	if not np.any(np.isfinite(spec)):
+		logger.warning("Cannot plot FWHM spectrum: spectrum is all non-finite.")
+		return
+	pos = ax_dspec.get_position()
+	ax_spec = fig.add_axes([pos.x1 + 0.01, pos.y0, pos.width * 0.22, pos.height])
+	ax_spec.plot(spec, freq_mhz, color='black', lw=0.8)
+	ax_spec.set_ylim(freq_mhz[0], freq_mhz[-1])
+	ax_spec.tick_params(axis='both', direction='in')
+	if hide_y_axes:
+		_hide_y_labels([ax_spec])
+	else:
+		ax_spec.set_yticklabels([])
+	ax_spec.set_xlabel(r"$S$ [arb.]")
+	ax_spec.grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
+	if hide_y_axes:
+		ax_spec.set_ylabel("")
+
+
+def _pa_inset_ylim(inset_ax, pa_values):
+	"""Tight y-range around the finite PA values (at least +/-3 deg), or the full range."""
+	finite_pa = pa_values[np.isfinite(pa_values)]
+	if finite_pa.size > 1:
+		ypad = max(3.0, 0.1 * (np.nanmax(finite_pa) - np.nanmin(finite_pa)))
+		inset_ax.set_ylim(np.nanmin(finite_pa) - ypad, np.nanmax(finite_pa) + ypad)
+	else:
+		inset_ax.set_ylim(-90, 90)
+
+
+def _c1_dspec_inset(ax, dspec_I, time_ms, freq_mhz, t_scrunch, plot_config, noise_spec):
+	"""Dynamic-spectrum inset of component C_1 of FRB 250607 (raw bins 270-482)."""
+	c1_left = min(max(int(round(270 / t_scrunch)), 0), dspec_I.shape[1] - 1)
+	c1_right = min(max(int(round(482 / t_scrunch)), 0), dspec_I.shape[1] - 1)
+	t_slice = slice(c1_left, c1_right + 1)
+	c1_dspec = dspec_I[:, t_slice]
+	c1_time = time_ms[t_slice]
+	c1_norm = _dynamic_spectrum_norm(c1_dspec, plot_config, fixed_limits=False, noise_spec=noise_spec)
+	inset_ax = ax.inset_axes([0.05, 0.55, 0.20, 0.40])
+	inset_ax.imshow(c1_dspec, aspect='auto', interpolation='none', origin='lower', cmap='plasma',
+					norm=c1_norm, extent=[c1_time[0], c1_time[-1], freq_mhz[0], freq_mhz[-1]])
+	inset_ax.set_xlabel('')
+	inset_ax.set_ylabel('')
+	inset_ax.tick_params(axis='both', labelsize=6, colors='white', labelcolor='black', direction='in')
+	inset_ax.xaxis.set_major_locator(ticker.MaxNLocator(3, prune='both'))
+	inset_ax.yaxis.set_major_locator(ticker.MaxNLocator(3, prune='both'))
+	inset_ax.set_xticks([])
+	inset_ax.set_yticks([])
+
+
+def _show_and_save(fig, show_plots, save, out_path):
+	if show_plots:
+		plt.show()
+	if save:
+		savefig(out_path, dpi=600, bbox_inches='tight', fig=fig)
+		logging.info("Saved figure to %s \n" % (out_path))
+
+
+def plot_lv(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fname, outdir, tsdata, figsize, tau, show_plots, extension,
 			legend, buffer_frac, show_onpulse, show_offpulse, segments=None, display_text=None,
 			show_spectrum=True, inset=False, t_scrunch=1, f_scrunch=1, noise_spec=None):
 	"""
 	Plot I, L, V and dynamic spectrum (no PA panel).
 	"""
-	# Select the requested phase/freq windows (fall back to total/all)
-	phase_win = getattr(dspec_params, "phase_window", None)
-	freq_win  = getattr(dspec_params, "freq_window", None)
-	phase_key = normalise_phase_window(phase_win, "segments") if phase_win else "total"
-	freq_key  = normalise_freq_window(freq_win, "segments") if freq_win else "all"
-
-	# Pull the values that will be used elsewhere (e.g. overlays/labels)
-	vpsi = segments["phase"].get(phase_key, {}).get("Vpsi", np.nan)
-	lfrac = segments["phase"].get(phase_key, {}).get("Lfrac", np.nan)
-	vfrac = segments["phase"].get(phase_key, {}).get("Vfrac", np.nan)
-	logging.info("Var(psi) [%s]: %.3f deg^2  | L/I=%.3f  V/I=%.3f", phase_key, vpsi, lfrac, vfrac)
-	print_global_stats(segments["global"], logger=True)
+	_log_window_stats(dspec_params, segments)
 
 	I, Q, U, V = tsdata.iquvt / 1e3
 	L = tsdata.Lts / 1e3
+	fwhm_bounds = _fwhm_bounds(I)
+	show_fwhm = show_spectrum and fwhm_bounds is not None
 
-	# FWHM bounds around the I peak (in time bins)
-	fwhm_bounds = None
-	if np.any(np.isfinite(I)):
-		peak_idx = int(np.nanargmax(I))
-		peak_val = I[peak_idx]
-		if np.isfinite(peak_val) and peak_val > 0:
-			half_max = 0.5 * peak_val
-			left_idx = peak_idx
-			while left_idx > 0:
-				if not np.isfinite(I[left_idx]) or I[left_idx] <= half_max:
-					break
-				left_idx -= 1
-			right_idx = peak_idx
-			while right_idx < (I.size - 1):
-				if not np.isfinite(I[right_idx]) or I[right_idx] <= half_max:
-					break
-				right_idx += 1
-			if left_idx < peak_idx and right_idx > peak_idx:
-				fwhm_bounds = (left_idx, right_idx)
-		else:
-			logger.warning("Cannot estimate FWHM: non-finite or non-positive I peak.")
-	else:
-		logger.warning("Cannot estimate FWHM: I profile has no finite values.")
-
-	if figsize is None:
-		figsize = pub_grid_figsize(2, ncol=get_pub_col())
-
-	fig, axs = plt.subplots(
-		nrows=2,
-		ncols=1,
-		sharex=True,
-		height_ratios=[0.6, 1],
-		figsize=figsize,
-		gridspec_kw={"hspace": 0.0},
-	)
-	fig.set_constrained_layout(False)
-	if show_spectrum and fwhm_bounds is not None:
-		fig.subplots_adjust(hspace=0.0, right=0.86, top=0.98, bottom=0.08)
-	else:
-		fig.subplots_adjust(hspace=0.0, right=0.98, top=0.98, bottom=0.08)
-
+	fig, axs = _profile_figure(2, [0.6, 1], figsize, wide_right=show_fwhm)
 	hide_y_axes = bool(get_plot_param(plot_config, 'general', 'hide_y_axes', False))
 
-	# Plot the mean across all frequency channels (axis 0)
-	axs[0].hlines(0, time_ms[0], time_ms[-1], color='Gray', lw=0.5)
-	axs[0].plot(time_ms, I, label='I', color='Black', linewidth=0.8)
-	axs[0].plot(time_ms, L, label='L', color='Red', linewidth=0.5, alpha=0.8)
-	axs[0].plot(time_ms, V, label='V', color='Blue', linewidth=0.5, alpha=0.8)
-	axs[0].yaxis.set_major_locator(ticker.MaxNLocator(nbins=3, prune='both'))
-	axs[0].xaxis.set_major_locator(ticker.MaxNLocator(nbins=7, prune='both'))
-	axs[0].tick_params(axis='x', labelbottom=False)
-	axs[0].grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
-
-	if fwhm_bounds is not None and show_spectrum:
-		fwhm_left, fwhm_right = fwhm_bounds
-		axs[0].axvspan(time_ms[fwhm_left], time_ms[fwhm_right], color='gold', alpha=0.18, zorder=0)
-
+	_plot_ilv(axs[0], time_ms, I, L, V)
+	if show_fwhm:
+		axs[0].axvspan(time_ms[fwhm_bounds[0]], time_ms[fwhm_bounds[1]], color='gold', alpha=0.18, zorder=0)
 	axs[0].set_xlim(time_ms[0], time_ms[-1])
 	axs[0].set_ylabel(r"$S$ [arb.]")
 	axs[0].set_yticklabels([])
-
-	if fname=="FRB_190611_htr":
-		for bounds, colour in (((56, 68), '#ffb000'), ((127, 147), '#785ef0')):
-			left_idx = min(max(int(round(bounds[0] / t_scrunch)), 0), time_ms.size - 1)
-			right_idx = min(max(int(round(bounds[1] / t_scrunch)), 0), time_ms.size - 1)
-			if left_idx < right_idx:
-				axs[0].axvspan(time_ms[left_idx], time_ms[right_idx], color=colour, alpha=0.15, zorder=0)
-		label_y = 0.82 * np.nanmax(I) if np.any(np.isfinite(I)) else 0
-		axs[0].text(time_ms[min(int(round(56 / t_scrunch)), time_ms.size - 1)],
-					label_y, r'$C_1$', fontsize=10, fontweight='bold',
-					color='black', ha='left', va='bottom', zorder=10)
-		axs[0].text(time_ms[min(int(round(127 / t_scrunch)), time_ms.size - 1)],
-					label_y, r'$C_2$', fontsize=10, fontweight='bold',
-					color='black', ha='left', va='bottom', zorder=10)
-
-	if fname=="FRB_210407_htr":
-		for bounds, colour in (((151, 378), '#ffb000'), ((381, 623), '#785ef0')):
-			left_idx = min(max(int(round(bounds[0] / t_scrunch)), 0), time_ms.size - 1)
-			right_idx = min(max(int(round(bounds[1] / t_scrunch)), 0), time_ms.size - 1)
-			if left_idx < right_idx:
-				axs[0].axvspan(time_ms[left_idx], time_ms[right_idx], color=colour, alpha=0.15, zorder=0)
-		label_y = 0.82 * np.nanmax(I) if np.any(np.isfinite(I)) else 0
-		axs[0].text(time_ms[min(int(round(151 / t_scrunch)), time_ms.size - 1)],
-					label_y, r'$C_1$', fontsize=10, fontweight='bold',
-					color='black', ha='left', va='bottom', zorder=10)
-		axs[0].text(time_ms[min(int(round(381 / t_scrunch)), time_ms.size - 1)],
-					label_y, r'$C_2$', fontsize=10, fontweight='bold',
-					color='black', ha='left', va='bottom', zorder=10)
-
-	if fname=="FRB_250607_htr":
-		for bounds, colour in (((321, 482), '#ffb000'), ((491, 880), '#785ef0')):
-			left_idx = min(max(int(round(bounds[0] / t_scrunch)), 0), time_ms.size - 1)
-			right_idx = min(max(int(round(bounds[1] / t_scrunch)), 0), time_ms.size - 1)
-			if left_idx < right_idx:
-				axs[0].axvspan(time_ms[left_idx], time_ms[right_idx], color=colour, alpha=0.15, zorder=0)
-		label_y = 0.82 * np.nanmax(I) if np.any(np.isfinite(I)) else 0
-		axs[0].text(time_ms[min(int(round(321 / t_scrunch)), time_ms.size - 1)],
-					label_y, r'$C_1$', fontsize=10, fontweight='bold',
-					color='black', ha='left', va='bottom', zorder=10)
-		axs[0].text(time_ms[min(int(round(491 / t_scrunch)), time_ms.size - 1)]-0.15,
-					label_y, r'$C_2$', fontsize=10, fontweight='bold',
-					color='black', ha='left', va='bottom', zorder=10)
-
-		
-
+	_annotate_components(axs[0], fname, I, time_ms, t_scrunch)
 	draw_plot_text(axs[0], display_text, 'general', plot_config)
-
-	# Highlight on- and off-pulse regions if requested
-	if show_onpulse or show_offpulse:
-		gdict = dspec_params.gdict
-		init_width = gdict["width"][0] / dspec_params.time_res_ms
-		_, off_mask, (left, right) = on_off_pulse_masks_from_profile(I, init_width, frac=0.95, buffer_frac=buffer_frac)
-		if show_onpulse:
-			axs[0].axvspan(time_ms[left], time_ms[right], color='lightblue', alpha=0.35, zorder=0)
-		if show_offpulse:
-			axs[0].fill_between(
-				time_ms, 0, 1, where=off_mask,
-				color='lightcoral', alpha=0.15,
-				transform=axs[0].get_xaxis_transform(), zorder=0, label='Off-pulse'
-			)
+	_shade_on_off(axs[0], I, time_ms, dspec_params, buffer_frac, show_onpulse, show_offpulse)
 
 	if inset:
-		gdict = dspec_params.gdict
-		init_width = gdict["width"][0] / dspec_params.time_res_ms
+		# PA over the leading edge (on-pulse start to I peak)
+		init_width = dspec_params.gdict["width"][0] / dspec_params.time_res_ms
 		_, _, (left, right) = on_off_pulse_masks_from_profile(I, init_width, frac=0.95, buffer_frac=buffer_frac)
 		peak_idx = int(np.nanargmax(I)) if np.any(np.isfinite(I)) else None
-		if peak_idx is not None and left <= peak_idx and peak_idx > left:
-			pa_rad = tsdata.phits
-			pa_deg = np.rad2deg(pa_rad)
+		if peak_idx is not None and peak_idx > left:
+			phits = wrap_pa_deg(np.rad2deg(tsdata.phits))
 			pa_err_deg = np.rad2deg(tsdata.ephits)
-			phits = wrap_pa_deg(pa_deg)
 			t_slice = slice(left, peak_idx + 1)
 			inset_ax = axs[0].inset_axes([0.57, 0.15, 0.39, 0.33])
 			inset_ax.scatter(time_ms[t_slice], phits[t_slice], c='black', s=7, zorder=3)
-			inset_ax.errorbar(
-				time_ms[t_slice], phits[t_slice], yerr=pa_err_deg[t_slice],
-				fmt='none', ecolor='black', elinewidth=0.5, capsize=1, zorder=2,
-			)
+			inset_ax.errorbar(time_ms[t_slice], phits[t_slice], yerr=pa_err_deg[t_slice],
+							  fmt='none', ecolor='black', elinewidth=0.5, capsize=1, zorder=2)
 			inset_ax.set_xlim(time_ms[left], time_ms[peak_idx])
-			finite_pa = phits[t_slice][np.isfinite(phits[t_slice])]
-			if finite_pa.size > 1:
-				ypad = max(3.0, 0.1 * (np.nanmax(finite_pa) - np.nanmin(finite_pa)))
-				inset_ax.set_ylim(np.nanmin(finite_pa) - ypad, np.nanmax(finite_pa) + ypad)
-			else:
-				inset_ax.set_ylim(-90, 90)
+			_pa_inset_ylim(inset_ax, phits[t_slice])
 			inset_ax.tick_params(axis='both', labelsize=9, direction='in', length=3)
 			inset_ax.grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
 			axs[0].axvspan(time_ms[left], time_ms[peak_idx], color='gray', alpha=0.12, zorder=1)
 
-	# Dynamic spectrum (axis 1)
-	dspec_norm = _dynamic_spectrum_norm(dspec[0], plot_config, noise_spec=noise_spec)
-	axs[1].imshow(dspec[0], aspect='auto', interpolation='none', origin='lower', cmap='magma',
-		norm=dspec_norm,
-		extent=[time_ms[0], time_ms[-1], freq_mhz[0], freq_mhz[-1]])
-	axs[1].set_xlabel("Time [ms]")
-	axs[1].set_ylabel("Freq. [MHz]")
-	axs[1].yaxis.set_major_locator(ticker.MaxNLocator(nbins=5, prune='both'))
-	axs[1].xaxis.set_major_locator(ticker.MaxNLocator(nbins=5, prune='both'))
-	axs[1].tick_params(axis='both', which='major', colors='white', labelcolor='black')
-	axs[1].tick_params(axis='both', which='minor', colors='white')
-	axs[1].tick_params(axis='x', labelbottom=True)
+	_plot_dspec_panel(axs[1], dspec[0], time_ms, freq_mhz, 'magma', plot_config, noise_spec)
 	if hide_y_axes:
-		for ax in axs:
-			ax.yaxis.label.set_color('white')
-			ax.tick_params(axis='y', labelcolor='white')
-
-	# Side spectrum panel from the FWHM time window
-	if show_spectrum and fwhm_bounds is not None:
-		fwhm_left, fwhm_right = fwhm_bounds
-		spec_slice = slice(fwhm_left, fwhm_right + 1)
-		spec = np.nanmean(dspec[0][:, spec_slice], axis=1)
-		if np.any(np.isfinite(spec)):
-			ax_dspec = axs[1]
-			pos = ax_dspec.get_position()
-			pad = 0.01
-			spec_width = pos.width * 0.22
-			ax_spec = fig.add_axes([pos.x1 + pad, pos.y0, spec_width, pos.height])
-			ax_spec.plot(spec, freq_mhz, color='black', lw=0.8)
-			ax_spec.set_ylim(freq_mhz[0], freq_mhz[-1])
-			ax_spec.tick_params(axis='both', direction='in')
-			if hide_y_axes:
-				ax_spec.yaxis.label.set_color('white')
-				ax_spec.tick_params(axis='y', labelcolor='white')
-			else:
-				ax_spec.set_yticklabels([])
-			ax_spec.set_xlabel(r"$S$ [arb.]")
-			ax_spec.grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
-			if hide_y_axes:
-				ax_spec.set_ylabel("")
-		else:
-			logger.warning("Cannot plot FWHM spectrum: spectrum is all non-finite.")
-
-	# C_1 dynamic-spectrum inset with time/frequency scrunching (FRB 250607)
+		_hide_y_labels(axs)
+	if show_fwhm:
+		_add_fwhm_spectrum(fig, axs[1], dspec[0], fwhm_bounds, freq_mhz, hide_y_axes)
 	if inset and fname == "FRB_250607_htr":
-		c1_left, c1_right = 270, 482
-		c1_left = min(max(int(round(c1_left / t_scrunch)), 0), dspec.shape[2] - 1)
-		c1_right = min(max(int(round(c1_right / t_scrunch)), 0), dspec.shape[2] - 1)
-		t_slice = slice(c1_left, c1_right + 1)
-		c1_dspec = dspec[0][:, t_slice]
-		c1_time = time_ms[t_slice]
-		freq_inset = freq_mhz
-	
-		c1_norm = _dynamic_spectrum_norm(c1_dspec, plot_config, fixed_limits=False,
-										 noise_spec=noise_spec)
-	
-		inset_ax = axs[1].inset_axes([0.05, 0.55, 0.20, 0.40])
-
-		inset_ax.imshow(
-			c1_dspec,
-			aspect='auto',
-			interpolation='none',
-			origin='lower',
-			cmap='plasma',
-			norm=c1_norm,
-			extent=[
-				c1_time[0], c1_time[-1],
-				freq_inset[0], freq_inset[-1]
-			]
-		)
-
-		
-		# Remove axis labels
-		inset_ax.set_xlabel('')
-		inset_ax.set_ylabel('')
-
-		inset_ax.tick_params(
-			axis='both',
-			labelsize=6,
-			colors='white',
-			labelcolor='black',
-			direction='in'
-		)
-
-		inset_ax.xaxis.set_major_locator(ticker.MaxNLocator(3, prune='both'))
-		inset_ax.yaxis.set_major_locator(ticker.MaxNLocator(3, prune='both'))
-
-		inset_ax.set_xticks([])
-		inset_ax.set_yticks([])
+		_c1_dspec_inset(axs[1], dspec[0], time_ms, freq_mhz, t_scrunch, plot_config, noise_spec)
 
 	if legend:
 		axs[0].legend(loc='upper right')
-
-	if show_plots:
-		plt.show()
-
-	if save:
-		out_path = os.path.join(outdir, fname + f"_t_{tau[0]}" + "_LV." + extension)
-		savefig(out_path, dpi=600, bbox_inches='tight', fig=fig)
-		logging.info("Saved figure to %s \n" % (out_path))
+	_show_and_save(fig, show_plots, save, os.path.join(outdir, fname + f"_t_{tau[0]}" + "_LV." + extension))
 
 
-def plot_ilv_pa_ds(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fname, outdir, tsdata, figsize, tau, show_plots, extension, 
+def plot_ilv_pa_ds(dspec, dspec_params, plot_config, freq_mhz, time_ms, save, fname, outdir, tsdata, figsize, tau, show_plots, extension,
 					legend, buffer_frac, show_onpulse, show_offpulse, segments=None, display_text=None,
 					inset=False, show_spectrum=True, t_scrunch=1, f_scrunch=1, noise_spec=None):
 	"""
-		Plot I, L, V, dynamic spectrum and polarisation angle.
-		Inputs:
-			- dspec: Dynamic spectrum data
-			- freq_mhz: Frequency array in MHz
-			- time_ms: Time array in ms
-			- save: Boolean indicating whether to save the plot
-			- fname: Filename for saving the plot
-			- outdir: Output directory for saving the plot
-			- tsdata: Time series data object
-			- noise_stokes: Noise levels for each Stokes parameter
+	Plot PA, I/L/V profiles and the Stokes I dynamic spectrum, top to bottom.
+	tsdata is the time-series object from process_dspec; noise_spec the per-channel noise.
 	"""
-
-	# Select the requested phase/freq windows (fall back to total/all)
-	phase_win = getattr(dspec_params, "phase_window", None)
-	freq_win  = getattr(dspec_params, "freq_window", None)
-	phase_key = normalise_phase_window(phase_win, "segments") if phase_win else "total"
-	freq_key  = normalise_freq_window(freq_win, "segments") if freq_win else "all"
-
-	# Pull the values that will be used elsewhere (e.g. overlays/labels)
-	vpsi = segments["phase"].get(phase_key, {}).get("Vpsi", np.nan)
-	lfrac = segments["phase"].get(phase_key, {}).get("Lfrac", np.nan)
-	vfrac = segments["phase"].get(phase_key, {}).get("Vfrac", np.nan)
-	logging.info("Var(psi) [%s]: %.3f deg^2  | L/I=%.3f  V/I=%.3f", phase_key, vpsi, lfrac, vfrac)
-	# Print global stats to log
-	print_global_stats(segments["global"], logger=True)
+	_log_window_stats(dspec_params, segments)
 
 	I, Q, U, V = tsdata.iquvt / 1e3  # Convert from Jy to kJy
-	L = tsdata.Lts / 1e3  # Convert from Jy to kJy
+	L = tsdata.Lts / 1e3
+	fwhm_bounds = _fwhm_bounds(I)
+	show_fwhm = show_spectrum and fwhm_bounds is not None
 
-	# FWHM bounds around the I peak (in time bins)
-	fwhm_bounds = None
-	if np.any(np.isfinite(I)):
-		peak_idx = int(np.nanargmax(I))
-		peak_val = I[peak_idx]
-		if np.isfinite(peak_val) and peak_val > 0:
-			half_max = 0.5 * peak_val
-			left_idx = peak_idx
-			while left_idx > 0:
-				if not np.isfinite(I[left_idx]) or I[left_idx] <= half_max:
-					break
-				left_idx -= 1
-			right_idx = peak_idx
-			while right_idx < (I.size - 1):
-				if not np.isfinite(I[right_idx]) or I[right_idx] <= half_max:
-					break
-				right_idx += 1
-			if left_idx < peak_idx and right_idx > peak_idx:
-				fwhm_bounds = (left_idx, right_idx)
-		else:
-			logger.warning("Cannot estimate FWHM: non-finite or non-positive I peak.")
-	else:
-		logger.warning("Cannot estimate FWHM: I profile has no finite values.")
-
-	if figsize is None:
-		figsize = pub_grid_figsize(3, ncol=get_pub_col())
-	
-	fig, axs = plt.subplots(
-		nrows=3,
-		ncols=1,
-		sharex=True,
-		height_ratios=[0.5, 0.5, 1],
-		figsize=figsize,
-		gridspec_kw={"hspace": 0.0},
-	)
-	fig.set_constrained_layout(False)
-	if show_spectrum and fwhm_bounds is not None:
-		fig.subplots_adjust(hspace=0.0, right=0.86, top=0.98, bottom=0.08)
-	else:
-		fig.subplots_adjust(hspace=0.0, right=0.98, top=0.98, bottom=0.08)
-
+	fig, axs = _profile_figure(3, [0.5, 0.5, 1], figsize, wide_right=show_fwhm)
 	hide_y_axes = bool(get_plot_param(plot_config, 'general', 'hide_y_axes', False))
 
-	# -------------------------
-	# Polarisation angle (PA)
-	# -------------------------
-	
-	pa_rad = tsdata.phits
-	pa_err_rad = tsdata.ephits
-	
-	# Convert to degrees
-	pa_deg = np.rad2deg(pa_rad)
-	pa_err_deg = np.rad2deg(pa_err_rad)
-	
-	# Finite-safe PA variance (rad space is usually preferred, keep as-is)
-	finite_pa = pa_rad[np.isfinite(pa_rad)]
-	if finite_pa.size == 0:
-		logging.warning("All PA values are NaN or non-finite. Cannot compute variance.")
-		pa_var_deg2 = np.nan
-	else:
-		pa_var_deg2 = pa_variance_deg2(finite_pa)
-	
-	# Error variance (deg space as in your original logic)
-	finite_pa_err = pa_err_rad[np.isfinite(pa_err_rad)]
-	if finite_pa_err.size == 0:
-		epa_deg2 = np.nan
-	else:
-		epa_deg2 = pa_variance_deg2(finite_pa_err)
-	
-	# Clean mask: must have finite PA AND finite error AND pass threshold
-	mask_pa = (
-		np.isfinite(pa_deg) &
-		np.isfinite(pa_err_deg) &
-		(pa_err_deg < 5)
-	)
-	
-	# Wrapped PA (actually use it for plotting stability if needed)
+	# Polarisation angle, keeping points with a PA error below 5 deg
+	pa_deg = np.rad2deg(tsdata.phits)
+	pa_err_deg = np.rad2deg(tsdata.ephits)
+	mask_pa = np.isfinite(pa_deg) & np.isfinite(pa_err_deg) & (pa_err_deg < 5)
 	phits = wrap_pa_deg(pa_deg)
-	
-	# -------------------------
-	# Plot
-	# -------------------------
-	axs[0].scatter(
-		time_ms[mask_pa],
-		phits[mask_pa],
-		c='black',
-		s=2.5,
-		zorder=8,
-	)
-	axs[0].errorbar(
-		time_ms[mask_pa],
-		phits[mask_pa],
-		yerr=pa_err_deg[mask_pa],
-		fmt='none',
-		ecolor='black',
-		elinewidth=0.5,
-		capsize=1,
-		zorder=7
-	)
-	
+	axs[0].scatter(time_ms[mask_pa], phits[mask_pa], c='black', s=2.5, zorder=8)
+	axs[0].errorbar(time_ms[mask_pa], phits[mask_pa], yerr=pa_err_deg[mask_pa],
+					fmt='none', ecolor='black', elinewidth=0.5, capsize=1, zorder=7)
 	axs[0].set_xlim(time_ms[0], time_ms[-1])
 	axs[0].set_ylim(np.min(phits[mask_pa])-10, np.max(phits[mask_pa])+10)
-	#axs[0].set_ylim(-45, 45)
 	axs[0].set_ylabel(r"$\psi$ [deg.]")
 	axs[0].tick_params(axis='x', labelbottom=False)
 	axs[0].yaxis.set_major_locator(ticker.MaxNLocator(nbins=3, prune='both'))
 	axs[0].grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
-	
 	draw_plot_text(axs[0], display_text, 'general', plot_config)
-	
-	# Plot the mean across all frequency channels (axis 0)
-	axs[1].hlines(0, time_ms[0], time_ms[-1], color='Gray', lw=0.5)
-	axs[1].plot(time_ms, I, markersize=1 ,label='I', color='Black', linewidth=0.8)
-	axs[1].plot(time_ms, L, markersize=1, label='L', color='Red', linewidth=0.5, alpha=0.8)
-	#axs[1].plot(time_ms, Q, markersize=2, label='Q', color='Green')
-	#axs[1].plot(time_ms, U, markersize=2, label='U', color='Orange')
-	axs[1].plot(time_ms, V, markersize=1, label='V', color='Blue', linewidth=0.5, alpha=0.8)
-	axs[1].yaxis.set_major_locator(ticker.MaxNLocator(nbins=3, prune='both'))
-	axs[1].xaxis.set_major_locator(ticker.MaxNLocator(nbins=7, prune='both'))
-	axs[1].tick_params(axis='x', labelbottom=False)
-	#axs[1].tick_params(axis='y', labelcolor="white")
-	axs[1].grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
-	#axs[1].yaxis.set_major_formatter(ticker.FuncFormatter(lambda y, _: rf"${y:.2f}$"))
+
+	_plot_ilv(axs[1], time_ms, I, L, V)
 	axs[1].set_yticklabels([])
-	
-	if fwhm_bounds is not None and show_spectrum:
-		fwhm_left, fwhm_right = fwhm_bounds
-		axs[1].axvspan(time_ms[fwhm_left], time_ms[fwhm_right], color='gold', alpha=0.18, zorder=0)
-
-
+	if show_fwhm:
+		axs[1].axvspan(time_ms[fwhm_bounds[0]], time_ms[fwhm_bounds[1]], color='gold', alpha=0.18, zorder=0)
 	axs[1].set_xlim(time_ms[0], time_ms[-1])
-
 	axs[1].set_ylabel(r"$S$ [arb.]")
-
-	#if fname=="FRB_190611_htr":
-	#	axs[1].axvspan(time_ms[56], time_ms[68], color='#ffb000', alpha=0.15, zorder=0)
-	#	axs[1].axvspan(time_ms[127], time_ms[147], color='#785ef0', alpha=0.15, zorder=0)
-	#	axs[1].text(1.1*time_ms[56], 0.8*np.max(I), r'$C_1$', fontsize=10, fontweight='bold', color='black', ha='left', va='bottom', transform=axs[1].transData)
-	#	axs[1].text(0.3*time_ms[147], 0.8*np.max(I), r'$C_2$', fontsize=10, fontweight='bold', color='black', ha='left', va='bottom', transform=axs[1].transData)
-#
-	#if fname=="FRB_210407_htr":
-	#	axs[1].axvspan(time_ms[151//4], time_ms[378//4], color='#ffb000', alpha=0.15, zorder=0)
-	#	axs[1].axvspan(time_ms[381//4], time_ms[623//4], color='#785ef0', alpha=0.15, zorder=0)
-	#	axs[1].text(0.9*time_ms[151//4], 0.8*np.max(I), r'$C_1$', fontsize=10, fontweight='bold', color='black', ha='left', va='bottom', transform=axs[1].transData)
-	#	axs[1].text(1.1*time_ms[381//4], 0.8*np.max(I), r'$C_2$', fontsize=10, fontweight='bold', color='black', ha='left', va='bottom', transform=axs[1].transData)
-#
-	#if fname=="FRB_250607_htr":
-	#	axs[1].axvspan(time_ms[321], time_ms[482], color='#ffb000', alpha=0.15, zorder=0)
-	#	axs[1].axvspan(time_ms[491], time_ms[880], color='#785ef0', alpha=0.15, zorder=0)
-	#	axs[1].text(0.9*time_ms[321], 0.8*np.max(I), r'$C_1$', fontsize=10, fontweight='bold', color='black', ha='left', va='bottom', transform=axs[1].transData)
-	#	axs[1].text(0.2*time_ms[880], 0.8*np.max(I), r'$C_2$', fontsize=10, fontweight='bold', color='black', ha='left', va='bottom', transform=axs[1].transData)
-
-
-	# Highlight on- and off-pulse regions if requested (independent of inset)
-	if show_onpulse or show_offpulse:
-		gdict = dspec_params.gdict
-		init_width = gdict["width"][0] / dspec_params.time_res_ms
-		_, off_mask, (left, right) = on_off_pulse_masks_from_profile(I, init_width, frac=0.95, buffer_frac=buffer_frac)
-		if show_onpulse:
-			axs[1].axvspan(time_ms[left], time_ms[right], color='lightblue', alpha=0.35, zorder=0)
-		if show_offpulse:
-			axs[1].fill_between(
-			time_ms, 0, 1, where=off_mask,
-			color='lightcoral', alpha=0.15,
-			transform=axs[1].get_xaxis_transform(), zorder=0, label='Off-pulse'
-		)
+	_shade_on_off(axs[1], I, time_ms, dspec_params, buffer_frac, show_onpulse, show_offpulse)
 
 	if inset:
-		gdict = dspec_params.gdict
-		inset_bounds = None
-		peak_idx = None
-		peak_time = None
-		left_time = None
-		init_width = gdict["width"][0] / dspec_params.time_res_ms
-		_, off_mask, (left, right) = on_off_pulse_masks_from_profile(I, init_width, frac=0.95, buffer_frac=buffer_frac)
-		if np.any(np.isfinite(I)):
-			peak_idx = int(np.nanargmax(I))
-			peak_time = time_ms[peak_idx]
-			left_time = time_ms[left-1]
-			if left <= peak_idx:
-				inset_bounds = (left, peak_idx)
-			else:
-				logging.warning("Cannot build PA leading-edge inset: on-pulse left edge is after I peak.")
-		else:
-			logging.warning("Cannot build PA leading-edge inset: I profile is all non-finite.")
-		
-		# Inset: PA profile over the leading edge (on-pulse first edge to I peak)
-		if inset_bounds is not None:
-			left_idx, peak_idx = inset_bounds
-			if peak_idx > left_idx:
-				inset_ax = axs[0].inset_axes([0.57, 0.15, 0.39, 0.33])
-				t_slice = slice(left_idx, peak_idx + 1)
-				t_inset = time_ms[t_slice]
-				pa_inset = phits[t_slice]
-				epa_inset = pa_err_deg[t_slice]
-				inset_ax.scatter(t_inset, pa_inset, c='black', s=7, zorder=3)
-				inset_ax.errorbar(
-					t_inset,
-					pa_inset,
-					yerr=epa_inset,
-					fmt='none',
-					ecolor='black',
-					elinewidth=0.5,
-					capsize=1,
-					zorder=2,
-				)
-				inset_ax.set_xlim(left_time, peak_time)
-				# Keep inset y-range tight around finite PA points in this interval.
-				finite_pa_inset = pa_inset[np.isfinite(pa_inset)]
-				if finite_pa_inset.size > 1:
-					ypad = max(3.0, 0.1 * (np.nanmax(finite_pa_inset) - np.nanmin(finite_pa_inset)))
-					inset_ax.set_ylim(np.nanmin(finite_pa_inset) - ypad, np.nanmax(finite_pa_inset) + ypad)
-				else:
-					inset_ax.set_ylim(-90, 90)
-				inset_ax.tick_params(axis='both', labelsize=9, direction='in', length=3)
-				inset_ax.minorticks_off()
-				inset_ax.tick_params(axis='y', pad=1)
-				inset_ax.tick_params(axis='x', pad=1)
-				inset_ax.grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
-				#for label in inset_ax.get_xticklabels():
-				#	label.set_horizontalalignment('right')
-				for spine in inset_ax.spines.values():
-					spine.set_linewidth(0.7)
-	
-				# Mark the inset region on the parent PA panel.
-				axs[0].axvspan(left_time, peak_time, color='gray', alpha=0.12, zorder=1)
-				axs[0].axvline(left_time, color='gray', ls='--', lw=0.6, zorder=1)
-				axs[0].axvline(peak_time, color='gray', ls='--', lw=0.6, zorder=1)
+		_pa_leading_edge_inset(axs[0], I, time_ms, phits, pa_err_deg, dspec_params, buffer_frac)
 
-	#mn = np.mean(dspec[0])
-	#std = np.std(dspec[0])
-	#vmin = mn - 3*std
-	#vmax = mn + 7*std
-
-	dspec_norm = _dynamic_spectrum_norm(dspec[0], plot_config, noise_spec=noise_spec)
-	axs[2].imshow(dspec[0], aspect='auto', interpolation='none', origin='lower', cmap='plasma',
-		norm=dspec_norm,
-  		extent=[time_ms[0], time_ms[-1], freq_mhz[0], freq_mhz[-1]])
-	axs[2].set_xlabel("Time [ms]")
-	axs[2].set_ylabel("Freq. [MHz]")
-	axs[2].yaxis.set_major_locator(ticker.MaxNLocator(nbins=5, prune='both'))
-	axs[2].xaxis.set_major_locator(ticker.MaxNLocator(nbins=5, prune='both'))
-	# White in-ticks with readable labels on the dynamic spectrum.
-	axs[2].tick_params(axis='both', which='major', colors='white', labelcolor='black')
-	axs[2].tick_params(axis='both', which='minor', colors='white')
-	axs[2].tick_params(axis='x', labelbottom=True)
+	_plot_dspec_panel(axs[2], dspec[0], time_ms, freq_mhz, 'plasma', plot_config, noise_spec)
 	if hide_y_axes:
-		for ax in axs:
-			ax.yaxis.label.set_color('white')
-			ax.tick_params(axis='y', labelcolor='white')
-
-	def _nearest_time_idx(tval):
-		idx = int(np.searchsorted(time_ms, tval, side="left"))
-		if idx <= 0:
-			return 0
-		if idx >= time_ms.size:
-			return time_ms.size - 1
-		return idx
-
-	# Use time on x-axis and frequency on y-axis for guide lines.
-	t2 = time_ms[_nearest_time_idx(-2.41)]
-	t1 = time_ms[_nearest_time_idx(-1.89)]
-	t4 = time_ms[_nearest_time_idx(-1.09)]
-	t3 = time_ms[_nearest_time_idx(-1.20)]
-	#axs[2].plot([t1, t2], [freq_mhz[0], freq_mhz[-1]], color='white', ls='-', lw=1)
-	#axs[2].plot([t3, t4], [freq_mhz[0], freq_mhz[-1]], color='white', ls='-', lw=1)
-
-	#axs[2].axvline(time_ms[np.where(time_ms >= -4.05)[0][0]], color='white', ls='--', lw=2)
-	#axs[2].axvline(time_ms[np.where(time_ms >= -2.04)[0][0]], color='white', ls='--', lw=2)
-	#axs[2].axvline(time_ms[np.where(time_ms >= -1.13)[0][0]], color='white', ls='--', lw=2)
-	#axs[2].axvline(time_ms[np.where(time_ms >= 1.62)[0][0]], color='white', ls='--', lw=2)
-
-	# Side spectrum panel from the FWHM time window
-	if show_spectrum and fwhm_bounds is not None:
-		fwhm_left, fwhm_right = fwhm_bounds
-		spec_slice = slice(fwhm_left, fwhm_right + 1)
-		spec = np.nanmean(dspec[0][:, spec_slice], axis=1)
-		if np.any(np.isfinite(spec)):
-			ax_dspec = axs[2]
-			pos = ax_dspec.get_position()
-			pad = 0.01
-			spec_width = pos.width * 0.22
-			ax_spec = fig.add_axes([pos.x1 + pad, pos.y0, spec_width, pos.height])
-			ax_spec.plot(spec, freq_mhz, color='black', lw=0.8)
-			ax_spec.set_ylim(freq_mhz[0], freq_mhz[-1])
-			ax_spec.tick_params(axis='both', direction='in')
-			if hide_y_axes:
-				ax_spec.yaxis.label.set_color('white')
-				ax_spec.tick_params(axis='y', labelcolor='white')
-			else:
-				ax_spec.set_yticklabels([])
-			ax_spec.set_xlabel(r"$S$ [arb.]")
-			ax_spec.grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
-			if hide_y_axes:
-				ax_spec.set_ylabel("")
-		else:
-			logger.warning("Cannot plot FWHM spectrum: spectrum is all non-finite.")
+		_hide_y_labels(axs)
+	if show_fwhm:
+		_add_fwhm_spectrum(fig, axs[2], dspec[0], fwhm_bounds, freq_mhz, hide_y_axes)
 
 	if legend:
 		axs[1].legend(loc='upper right')
-
-	if show_plots:
-		plt.show()
-
-	if save==True:
-		out_path = os.path.join(outdir, fname + f"_t_{tau[0]}" + "_ILVPA." + extension)
-		savefig(out_path, dpi=600, bbox_inches='tight', fig=fig)
-		logging.info("Saved figure to %s \n" % (out_path))
+	_show_and_save(fig, show_plots, save, os.path.join(outdir, fname + f"_t_{tau[0]}" + "_ILVPA." + extension))
 
 
-	#	----------------------------------------------------------------------------------------------------------
+def _pa_leading_edge_inset(ax, I, time_ms, phits, pa_err_deg, dspec_params, buffer_frac):
+	"""LVPA inset: PA from the on-pulse start to the I peak, with the region marked on ax."""
+	init_width = dspec_params.gdict["width"][0] / dspec_params.time_res_ms
+	_, _, (left, right) = on_off_pulse_masks_from_profile(I, init_width, frac=0.95, buffer_frac=buffer_frac)
+	if not np.any(np.isfinite(I)):
+		logging.warning("Cannot build PA leading-edge inset: I profile is all non-finite.")
+		return
+	peak_idx = int(np.nanargmax(I))
+	peak_time = time_ms[peak_idx]
+	left_time = time_ms[left-1]
+	if left > peak_idx:
+		logging.warning("Cannot build PA leading-edge inset: on-pulse left edge is after I peak.")
+		return
+	if peak_idx <= left:
+		return
+
+	inset_ax = ax.inset_axes([0.57, 0.15, 0.39, 0.33])
+	t_slice = slice(left, peak_idx + 1)
+	pa_inset = phits[t_slice]
+	inset_ax.scatter(time_ms[t_slice], pa_inset, c='black', s=7, zorder=3)
+	inset_ax.errorbar(time_ms[t_slice], pa_inset, yerr=pa_err_deg[t_slice],
+					  fmt='none', ecolor='black', elinewidth=0.5, capsize=1, zorder=2)
+	inset_ax.set_xlim(left_time, peak_time)
+	_pa_inset_ylim(inset_ax, pa_inset)
+	inset_ax.tick_params(axis='both', labelsize=9, direction='in', length=3)
+	inset_ax.minorticks_off()
+	inset_ax.tick_params(axis='y', pad=1)
+	inset_ax.tick_params(axis='x', pad=1)
+	inset_ax.grid(True, which='major', axis='both', alpha=0.25, linewidth=0.5)
+	for spine in inset_ax.spines.values():
+		spine.set_linewidth(0.7)
+
+	ax.axvspan(left_time, peak_time, color='gray', alpha=0.12, zorder=1)
+	ax.axvline(left_time, color='gray', ls='--', lw=0.6, zorder=1)
+	ax.axvline(peak_time, color='gray', ls='--', lw=0.6, zorder=1)
+
+
+#	----------------------------------------------------------------------------------------------------------
 
 
 def plot_pa_profile(fname, outdir, tsdata, time_ms, save, figsize, show_plots, extension, xlim=None, ylim=None):
@@ -1220,7 +912,6 @@ def plot_pa_li_scatter(
 			zorder=5,
 			label='I peak'
 		)
-		#ax.legend(loc='best', fontsize=14, frameon=False)
 
 	cbar = plt.colorbar(sc, ax=ax, orientation='vertical')
 	cbar.set_label("Time [ms]")
@@ -1229,22 +920,6 @@ def plot_pa_li_scatter(
 	ax.axvline(0, lw=0.5)
 	ax.set_xlabel(r'$\Delta \psi$ [deg]')
 	ax.set_ylabel(r'$\Delta \Pi_L$')
-	#ax.set_xlim(-25,25)
-	#ax.set_ylim(-0.6,0.6)
-	#ax.set_title(f"Pearson r={pear_r:.2f}, Spearman r={spear_r:.2f}",fontsize=9)
-	#stats_text = (
-	#	f"Spearman p={spear_p:.2e}\\n"
-	#	f"Perm p={perm_p:.2e} (n={n_valid_perm})\\n"
-	#	f"Spearman 95% CI=[{spear_ci_lo:.2f}, {spear_ci_hi:.2f}]\\n"
-	#	f"Partial Spearman|t={partial_r:.2f} (p={partial_p:.2e})"
-	#)
-	#ax.text(
-	#	0.03, 0.97, stats_text,
-	#	transform=ax.transAxes,
-	#	va='top', ha='left',
-	#	fontsize=8,
-	#	bbox=dict(boxstyle='round', facecolor='white', alpha=0.75, edgecolor='0.6')
-	#)
 	ax.tick_params(direction="in", top=True, right=True)
 
 	if save:
@@ -1256,7 +931,7 @@ def plot_pa_li_scatter(
 	fig3d = plt.figure(figsize=figsize)
 	ax3d = fig3d.add_subplot(111, projection='3d')
 
-	sc3d = ax3d.scatter(
+	ax3d.scatter(
 		t_plot,
 		delta_pa,
 		delta_li,
@@ -1280,10 +955,7 @@ def plot_pa_li_scatter(
 				zorder=200,
 				label='I peak'
 			)
-			#ax3d.legend(loc='best', fontsize=14, frameon=False)
 
-	#cbar3d = plt.colorbar(sc3d, ax=ax3d, pad=0.08, orientation='horizontal')
-	#cbar3d.set_label("Time [ms]")
 
 	ax3d.set_xlabel("Time [ms]", labelpad=15)
 	ax3d.set_ylabel(r'$\Delta \psi$ [deg]', labelpad=10)
@@ -1291,7 +963,6 @@ def plot_pa_li_scatter(
 	ax3d.xaxis.set_major_locator(ticker.MaxNLocator(nbins=5))
 	ax3d.yaxis.set_major_locator(ticker.MaxNLocator(nbins=4))
 	ax3d.zaxis.set_major_locator(ticker.MaxNLocator(nbins=4))
-	#ax3d.set_title(f"PA-L/I-Time (Pearson r={pear_r:.2f}, Spearman r={spear_r:.2f})",fontsize=9)
 	# Emphasise time axis and use a view where both PA and L/I axes are visible.
 	try:
 		ax3d.set_box_aspect((1.45, 1.0, 1.0))
@@ -1357,10 +1028,4 @@ def plot_pads(dspec, freq_mhz, time_ms, save, fname, outdir, figsize, show_plots
 
 	draw_plot_text(ax, display_text, 'general', plot_config)
 
-	if show_plots:
-		plt.show()
-
-	if save:
-		out_path = os.path.join(outdir, fname + "_PA_dynspec." + extension)
-		savefig(out_path, dpi=600, bbox_inches='tight', fig=fig)
-		logger.info("Saved figure to %s \n" % (out_path))
+	_show_and_save(fig, show_plots, save, os.path.join(outdir, fname + "_PA_dynspec." + extension))
