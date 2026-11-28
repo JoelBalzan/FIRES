@@ -5,10 +5,10 @@ from scipy.stats import circvar
 
 from fires.utils.profiles import (boxcar_width, make_onpulse_mask,
 									on_off_pulse_masks_from_profile)
-from fires.utils.utils import frb_spectrum, frb_time_series
+from fires.utils.utils import frb_time_series
 
 
-def est_profiles(dspec, noise_stokes, left, right, remove_pa_trend=False):
+def est_profiles(dspec, noise_stokes, left, right):
 	pa_mask_sigma = 2.0
 	with np.errstate(invalid='ignore', divide='ignore', over='ignore'):
 		iquvt = np.nansum(dspec, axis=1)
@@ -82,42 +82,8 @@ def est_profiles(dspec, noise_stokes, left, right, remove_pa_trend=False):
 	)
 
 
-def est_spectra(dspec, noisespec, left_window_ms, right_window_ms):
-	iquvspec = np.nansum(dspec[:, :, left_window_ms:right_window_ms + 1], axis=2)
-	ispec = iquvspec[0]
-	vspec = iquvspec[3]
-	qspec = iquvspec[1]
-	uspec = iquvspec[2]
-	noispec0 = noisespec / np.sqrt(float(right_window_ms + 1 - left_window_ms))
-	lspec  = np.sqrt(uspec ** 2 + qspec ** 2)
-	dlspec = np.sqrt((uspec * noispec0[2]) ** 2 + (qspec * noispec0[1]) ** 2) / np.maximum(lspec, 1e-12)
-	pspec  = np.sqrt(lspec ** 2 + vspec ** 2)
-	dpspec = np.sqrt((lspec * dlspec) ** 2 + (vspec * noispec0[3]) ** 2) / np.maximum(pspec, 1e-12)
-	qfracspec = qspec / ispec
-	ufracspec = uspec / ispec
-	vfracspec = vspec / ispec
-	dqfrac = np.sqrt((qspec * noispec0[0]) ** 2 + (ispec * noispec0[1]) ** 2) / (ispec ** 2)
-	dufrac = np.sqrt((uspec * noispec0[0]) ** 2 + (ispec * noispec0[2]) ** 2) / (ispec ** 2)
-	dvfrac = np.sqrt((vspec * noispec0[0]) ** 2 + (ispec * noispec0[3]) ** 2) / (ispec ** 2)
-	lfracspec = lspec / ispec
-	dlfrac = np.sqrt((lspec * noispec0[0]) ** 2 + (ispec * dlspec) ** 2) / (ispec ** 2)
-	pfracspec = pspec / ispec
-	dpfrac = np.sqrt((pspec * noispec0[0]) ** 2 + (ispec * dpspec) ** 2) / (ispec ** 2)
-	phispec  = np.rad2deg(0.5 * np.arctan2(uspec, qspec))
-	dphispec = np.rad2deg(0.5 * np.sqrt(uspec**2 * noispec0[1]**2 + qspec**2 * noispec0[2]**2) / np.maximum(uspec ** 2 + qspec ** 2, 1e-12))
-	psispec  = np.rad2deg(0.5 * np.arctan2(vspec, lspec))
-	dpsispec = np.rad2deg(0.5 * np.sqrt(vspec**2 * noispec0[3]**2 + lspec**2 * dlspec**2) / np.maximum(vspec ** 2 + lspec ** 2, 1e-12))
-	return frb_spectrum(
-		iquvspec, noispec0, lspec, dlspec, pspec, dpspec,
-		qfracspec, dqfrac, ufracspec, dufrac, vfracspec, dvfrac,
-		lfracspec, dlfrac, pfracspec, dpfrac, phispec, dphispec, psispec, dpsispec
-	)
-
-
 def _integrated_fractions_from_timeseries(I, Q, U, V, L, on_mask):
 	I_masked = np.where(on_mask, I, np.nan)
-	Q_masked = np.where(on_mask, Q, np.nan)
-	U_masked = np.where(on_mask, U, np.nan)
 	V_masked = np.where(on_mask, V, np.nan)
 	L_masked = np.where(on_mask, L, np.nan)
 	integrated_I = np.nansum(I_masked)
@@ -155,7 +121,7 @@ def _phase_slices_from_peak(n_time, peak_index, include_peak="last"):
 	return {"first": first, "last": last, "total": total}
 
 
-def _timeseries_from_corr(corrdspec, dspec_params, buffer_frac, remove_pa_trend=False):
+def _timeseries_from_corr(corrdspec, dspec_params, buffer_frac):
 	I = np.nansum(corrdspec[0], axis=0)
 	gdict = dspec_params.gdict
 	left, right = boxcar_width(I, frac=0.95)
@@ -164,15 +130,12 @@ def _timeseries_from_corr(corrdspec, dspec_params, buffer_frac, remove_pa_trend=
 	)
 	from fires.core.noise import estimate_noise_with_offpulse_mask
 	noise_stokes, _ = estimate_noise_with_offpulse_mask(corrdspec, offpulse_mask)
-	return est_profiles(corrdspec, noise_stokes, left, right, remove_pa_trend=remove_pa_trend)
+	return est_profiles(corrdspec, noise_stokes, left, right)
 
 
-def compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=0.1, skip_rm=False, remove_pa_trend=False):
+def compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=0.1, skip_rm=False):
 	gdict = dspec_params.gdict
-	tsdata_full, corr_dspec, _, _ = process_dspec(
-		dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=skip_rm,
-		remove_pa_trend=remove_pa_trend
-	)
+	tsdata_full, corr_dspec, _, _ = process_dspec(dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=skip_rm)
 	Its = tsdata_full.iquvt[0]
 	Qts = tsdata_full.iquvt[1]
 	Uts = tsdata_full.iquvt[2]
@@ -227,7 +190,7 @@ def compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=0.1, sk
 	fq = _freq_quarter_slices(n_chan)
 	def _measure_freq_slice(slc):
 		dspec_f = corr_dspec[:, slc, :]
-		tsdata_f = _timeseries_from_corr(dspec_f, dspec_params, buffer_frac, remove_pa_trend=remove_pa_trend)
+		tsdata_f = _timeseries_from_corr(dspec_f, dspec_params, buffer_frac)
 		I = tsdata_f.iquvt[0]; Q = tsdata_f.iquvt[1]; U = tsdata_f.iquvt[2]; V = tsdata_f.iquvt[3]; L = tsdata_f.Lts; ph = tsdata_f.phits
 		on_m, _, _ = on_off_pulse_masks_from_profile(
 			I, gdict["width"][0]/dspec_params.time_res_ms, frac=0.95, buffer_frac=buffer_frac
@@ -450,79 +413,98 @@ def stokes_consistency_diagnostics(dspec, buffer_frac, intrinsic_width_bins, lab
 			logging.warning(f"[stokes_ts:{label}] diagnostics failed: {e}")
 
 
-def process_dspec(dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=False, remove_pa_trend=False):
-	from fires.core.rm import estimate_rm, rm_correct_dspec
+def _integrated_lfrac(dspec):
+	"""On-pulse integrated L/I of a (4, nf, nt) cube, using the 95% boxcar window of I."""
+	I_ts = np.nansum(dspec[0], axis=0)
+	Q_ts = np.nansum(dspec[1], axis=0)
+	U_ts = np.nansum(dspec[2], axis=0)
+	left, right = boxcar_width(I_ts, frac=0.95)
+	on_mask = make_onpulse_mask(I_ts.size, left, right)
+	I_int = float(np.nansum(I_ts[on_mask]))
+	L_int = float(np.nansum(np.sqrt(Q_ts[on_mask]**2 + U_ts[on_mask]**2)))
+	return (L_int / I_int) if I_int > 0 else 0.0
+
+
+def measure_rm(dspec, freq_mhz, time_ms, intrinsic_width_bins, buffer_frac, show_plots=False):
+	"""(RM, RM error) from RM synthesis on the on-pulse spectrum, with noise from the off-pulse bins."""
 	from fires.core.noise import estimate_noise_with_offpulse_mask
+	from fires.core.rm import estimate_rm
+	I_ts = np.nansum(dspec[0], axis=0)
+	_, offpulse_mask, _ = on_off_pulse_masks_from_profile(
+		I_ts, intrinsic_width_bins=intrinsic_width_bins, frac=0.95, buffer_frac=buffer_frac
+	)
+	_, noisespec = estimate_noise_with_offpulse_mask(dspec, offpulse_mask, robust=True)
+	res_rmtool = estimate_rm(dspec, freq_mhz, time_ms, noisespec,
+							 phi_range=1.0e3, dphi=1.0, outdir='.', save=False, show_plots=show_plots)
+	return float(res_rmtool[0]), float(res_rmtool[1])
+
+
+def derotate_measured_rm(dspec, freq_mhz, measured_rm, ref_freq_mhz):
+	"""
+	Undo Faraday rotation by a measured |RM| whose sign is ambiguous: try +RM and -RM and keep
+	the result with the higher integrated L/I. Returns (dspec, sign '+' or '-', L/I).
+	"""
+	from fires.core.rm import rm_correct_dspec
+	cand_pos = rm_correct_dspec(dspec, freq_mhz, +measured_rm, ref_freq_mhz=ref_freq_mhz)
+	cand_neg = rm_correct_dspec(dspec, freq_mhz, -measured_rm, ref_freq_mhz=ref_freq_mhz)
+	Lfrac_pos = _integrated_lfrac(cand_pos)
+	Lfrac_neg = _integrated_lfrac(cand_neg)
+	if Lfrac_pos >= Lfrac_neg:
+		return cand_pos, '+', Lfrac_pos
+	return cand_neg, '-', Lfrac_neg
+
+
+def _log_residual_rm_slope(corrdspec, freq_mhz):
+	"""Log the slope of PA against lambda^2 after derotation (should be ~0)."""
+	I_ts = np.nansum(corrdspec[0], axis=0)
+	left_chk, right_chk = boxcar_width(I_ts, frac=0.95)
+	Qint = np.nansum(corrdspec[1, :, left_chk:right_chk+1], axis=1)
+	Uint = np.nansum(corrdspec[2, :, left_chk:right_chk+1], axis=1)
+	phi_ch = 0.5 * np.arctan2(Uint, Qint)
+	lam2 = (299.792458 / np.asarray(freq_mhz, float))**2
+	ok = np.isfinite(phi_ch) & np.isfinite(lam2)
+	if np.count_nonzero(ok) > 2:
+		slope = np.polyfit(lam2[ok], np.unwrap(2.0 * phi_ch[ok]) / 2.0, deg=1)[0]
+		logging.info("Residual dPA/d(lambda^2) after derotation: %.3e rad/m^2 (expect ~0)", slope)
+
+
+def process_dspec(dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=False):
+	"""
+	Optionally measure and remove the RM, then return (tsdata, corrdspec, noisespec, noise_stokes):
+	the time-series profiles, the (derotated) dspec, and its off-pulse noise per channel and per Stokes.
+	"""
 	gdict = dspec_params.gdict
 	RM = gdict["RM"]
-	ref_freq_mhz = dspec_params.ref_freq_mhz
 	prop_dict = getattr(dspec_params, "prop_dict", {}) or {}
 	derotate = bool(prop_dict.get("derotate", True))
+	intrinsic_width_bins = gdict["width"][0] / dspec_params.time_res_ms
 	if skip_rm or (not derotate) or np.all(RM == 0.0):
 		corrdspec = dspec.copy()
 		if (not skip_rm) and (not derotate) and np.any(RM != 0.0):
 			logging.info("RM derotation disabled by config (propagation.derotate.enable = false).")
 	else:
 		try:
-			n_time = dspec.shape[2]
-			time_ms = np.arange(n_time) * float(dspec_params.time_res_ms)
-			I = np.nansum(dspec[0], axis=0)
-			_, offpulse_mask, _ = on_off_pulse_masks_from_profile(
-				I, gdict["width"][0] / dspec_params.time_res_ms, frac=0.95, buffer_frac=buffer_frac
-			)
-			_, noisespec = estimate_noise_with_offpulse_mask(dspec, offpulse_mask, robust=True)
-			res_rmtool = estimate_rm(dspec, freq_mhz, time_ms, noisespec,
-									 phi_range=1.0e3, dphi=1.0, outdir='.', save=False, show_plots=True)
-			measured_rm = float(res_rmtool[0])
-			measured_rm_err = float(res_rmtool[1])
-			def _int_Lfrac(candidate):
-				I_ts = np.nansum(candidate[0], axis=0)
-				Q_ts = np.nansum(candidate[1], axis=0)
-				U_ts = np.nansum(candidate[2], axis=0)
-				left, right = boxcar_width(I_ts, frac=0.95)
-				on_mask = make_onpulse_mask(I_ts.size, left, right)
-				I_int = np.nansum(I_ts[on_mask])
-				L_int = np.nansum(np.sqrt(Q_ts[on_mask]**2 + U_ts[on_mask]**2))
-				return (L_int / I_int if I_int > 0 else 0.0), (left, right)
+			time_ms = np.arange(dspec.shape[2]) * float(dspec_params.time_res_ms)
+			measured_rm, measured_rm_err = measure_rm(dspec, freq_mhz, time_ms, intrinsic_width_bins,
+													  buffer_frac, show_plots=True)
 			if np.isfinite(measured_rm) and np.abs(measured_rm) > 0.0:
-				cand_pos = rm_correct_dspec(dspec, freq_mhz, +measured_rm, ref_freq_mhz=ref_freq_mhz)
-				cand_neg = rm_correct_dspec(dspec, freq_mhz, -measured_rm, ref_freq_mhz=ref_freq_mhz)
-				Lfrac_pos, _ = _int_Lfrac(cand_pos)
-				Lfrac_neg, _ = _int_Lfrac(cand_neg)
-				if Lfrac_pos >= Lfrac_neg:
-					corrdspec = cand_pos
-					chosen_sign = '+'
-					Lfrac_best = Lfrac_pos
-				else:
-					corrdspec = cand_neg
-					chosen_sign = '-'
-					Lfrac_best = Lfrac_neg
-				logging.info("Measured RM = %.2f ± %.2f rad/m2; applied derotation to 2=0 (sign=%s); L/I=%.3f",
+				corrdspec, chosen_sign, Lfrac_best = derotate_measured_rm(
+					dspec, freq_mhz, measured_rm, dspec_params.ref_freq_mhz)
+				logging.info("Measured RM = %.2f ± %.2f rad/m2; applied derotation to lambda^2=0 (sign=%s); L/I=%.3f",
 							 measured_rm, measured_rm_err, chosen_sign, Lfrac_best)
-				I_ts = np.nansum(corrdspec[0], axis=0)
-				left_chk, right_chk = boxcar_width(I_ts, frac=0.95)
-				Qint = np.nansum(corrdspec[1,:,left_chk:right_chk+1], axis=1)
-				Uint = np.nansum(corrdspec[2,:,left_chk:right_chk+1], axis=1)
-				phi_ch = 0.5 * np.arctan2(Uint, Qint)
-				lam2 = (299.792458 / np.asarray(freq_mhz, float))**2
-				ok = np.isfinite(phi_ch) & np.isfinite(lam2)
-				if np.count_nonzero(ok) > 2:
-					y = np.unwrap(2.0 * phi_ch[ok]) / 2.0
-					x = lam2[ok]
-					p = np.polyfit(x, y, deg=1)
-					slope = p[0]
-					logging.info("Residual dPA/d(2) after derotation: %.3e rad/m^2 (expect ~0)", slope)
+				_log_residual_rm_slope(corrdspec, freq_mhz)
 			else:
 				corrdspec = dspec.copy()
 				logging.info("Measured RM not significant; skipping RM correction")
 		except Exception as e:
 			logging.warning("RM measurement/derotation failed (%s). Leaving dspec unchanged.", str(e))
 			corrdspec = dspec.copy()
+	from fires.core.noise import estimate_noise_with_offpulse_mask
 	I = np.nansum(corrdspec[0], axis=0)
 	left, right = boxcar_width(I, frac=0.95)
 	_, offpulse_mask, _ = on_off_pulse_masks_from_profile(
-		I, gdict["width"][0]/dspec_params.time_res_ms, frac=0.95, buffer_frac=buffer_frac
+		I, intrinsic_width_bins, frac=0.95, buffer_frac=buffer_frac
 	)
 	noise_stokes, noisespec = estimate_noise_with_offpulse_mask(corrdspec, offpulse_mask)
-	tsdata = est_profiles(corrdspec, noise_stokes, left, right, remove_pa_trend=remove_pa_trend)
+	tsdata = est_profiles(corrdspec, noise_stokes, left, right)
 	return tsdata, corrdspec, noisespec, noise_stokes

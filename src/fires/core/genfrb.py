@@ -290,7 +290,7 @@ def _process_obs_task(task, plot_mode, target_snr=None, baseline_correct=None,
                               t_res / 1000.0,
                               requires_multiple_frb, buffer_frac=buffer_frac, n_pol=2)
     segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params_local,
-                                buffer_frac=buffer_frac, skip_rm=True, remove_pa_trend=True)
+                                buffer_frac=buffer_frac, skip_rm=True)
     return var, segments, {}, snr, {}
 
 
@@ -458,7 +458,7 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
                     plot_multiple_frb=plot_multiple_frb, buffer_frac=buffer_frac
                 )
             segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params,
-                                        buffer_frac=buffer_frac, skip_rm=True, remove_pa_trend=True)
+                                        buffer_frac=buffer_frac, skip_rm=True)
         else:
             dspec, snr, _, _, segments = _simulate(
                 emission_model, dspec_params, False, fold_params=fold_params,
@@ -470,7 +470,7 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
                               params=master_raw_config, source="FIRES",
                               ref_freq_mhz=dspec_params.ref_freq_mhz)
         _, corrdspec, _, noise_spec = process_dspec(dspec, freq_mhz, dspec_params, buffer_frac,
-                                                     skip_rm=True, remove_pa_trend=True)
+                                                     skip_rm=True)
         frb_data = simulated_frb(frb_id, corrdspec, dspec_params, snr)
         if write:
             write_single_frb(frb_data, out_dir, frb_id, mode, tau[0], seed, nseed, float(gdict['PA'][-1]))

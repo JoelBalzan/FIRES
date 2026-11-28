@@ -18,14 +18,11 @@ import logging
 
 import numpy as np
 
-from fires.core.dspec import (compute_segments,
-							  on_off_pulse_masks_from_profile, scatter_dspec,
-							  stokes_consistency_diagnostics)
+from fires.core.dspec import (compute_segments, derotate_measured_rm, measure_rm,
+							  scatter_dspec, stokes_consistency_diagnostics)
 from fires.core.efield import efield_from_mean_stokes
-from fires.core.noise import (add_noise, correct_baseline,
-							  estimate_noise_with_offpulse_mask,
-							  scale_dspec_to_target_snr)
-from fires.core.rm import estimate_rm, rm_correct_dspec
+from fires.core.noise import add_noise, correct_baseline, scale_dspec_to_target_snr
+from fires.core.rm import rm_correct_dspec
 from fires.scint.lib_ScintillationMaker import simulate_scintillation
 from fires.utils.utils import gaussian_model, speed_of_light_cgs
 
@@ -387,7 +384,7 @@ def _expected_pa_variance_basic(
 	sigma_deg,
 	N,
 	time_res_ms
-) -> tuple[float | None, float | None, dict]:
+) -> float:
 	"""
 	Basic PA-variance estimator using broadened widths and an effective shots-per-time argument.
 
@@ -398,7 +395,7 @@ def _expected_pa_variance_basic(
 	  - PA_rms ~ sigma_deg / sqrt(N_eff_t), Var[PA] ~ PA_rms^2.
 
 	Returns:
-	  var_PA_deg2 (float|None), PA_rms_deg (float|None), aux (dict with components).
+	  var_PA_deg2 (float).
 	"""
 	W_fwhm = float(np.nanmean(np.asarray(width, dtype=float)))
 	frac_micro = np.clip(0.5 * (float(mg_width_low) + float(mg_width_high)) / 100.0, 1e-6, None)
@@ -429,100 +426,6 @@ def _expected_pa_variance_basic(
 	var_PA_deg2 = (sigma_pa**2 / max(N_eff_t, 1e-12)) * dof_factor
 
 	return var_PA_deg2
-
-
-
-def plot_Neff_vs_time(time_ms, Neff_t):
-	"""
-	Plot N_eff(t) vs time.
-	Args:
-		time_ms: array of time bins (ms)
-		Neff_t: array of N_eff(t) values (same length as time_ms)
-		onpulse_mask: optional boolean mask for on-pulse region
-		title: optional plot title
-	"""
-	import matplotlib.pyplot as plt
-	
-	plt.figure(figsize=(8, 4))
-	plt.plot(time_ms, Neff_t, label=r'$N_\mathrm{eff}(t)$', color='C0')
-
-	plt.xlabel('Time (ms)')
-	plt.ylabel(r'$N_\mathrm{eff}(t)$')
-
-	plt.legend()
-	plt.tight_layout()
-	plt.show()
-	
-
-def _baseline_diagnostics(dspec: np.ndarray, bl_mask: np.ndarray, time_res_ms: float | None,
-						  label: str = "pre", plot_multiple_frb: bool = False) -> None:
-	"""
-	Log baseline diagnostics over the baseline window (bl_mask).
-	- dspec: (4, nf, nt)
-	- bl_mask: (nt,) baseline window mask (True=time bins used for baseline)
-	- time_res_ms: bin size for reporting (optional)
-	- label: 'pre' or 'post' (or any tag)
-	"""
-	try:
-		if dspec is None or bl_mask is None or dspec.ndim != 3 or dspec.shape[0] != 4:
-			return
-		nf, nt = dspec.shape[1], dspec.shape[2]
-		nb = int(np.count_nonzero(bl_mask))
-		if nb == 0:
-			if not plot_multiple_frb:
-				logging.info(f"[baseline:{label}] empty baseline mask; skipping diagnostics.")
-			return
-		win_ms = float(nb) * float(time_res_ms) if time_res_ms is not None else None
-		if not plot_multiple_frb:
-			msg = f"[baseline:{label}] window bins={nb}/{nt}"
-			if win_ms is not None:
-				msg += f" (~{win_ms:.2f} ms)"
-			logging.info(msg)
-
-		names = ["I", "Q", "U", "V"]
-		# Per-Stokes per-channel mean/std over baseline window
-		for s_idx, s_name in enumerate(names):
-			slab = dspec[s_idx, :, :]  # (nf, nt)
-			mu_f = np.nanmean(slab[:, bl_mask], axis=1)            # (nf,)
-			sd_f = np.nanstd(slab[:, bl_mask], axis=1, ddof=1)     # (nf,)
-
-			# Summaries
-			mu_med = float(np.nanmedian(mu_f))
-			mu_mean = float(np.nanmean(mu_f))
-			mu_abs_over_sd_med = float(np.nanmedian(np.abs(mu_f) / np.where(sd_f > 0, sd_f, np.nan)))
-			sd_med = float(np.nanmedian(sd_f))
-			sd_p16 = float(np.nanpercentile(sd_f, 16)) if np.isfinite(sd_f).any() else np.nan
-			sd_p84 = float(np.nanpercentile(sd_f, 84)) if np.isfinite(sd_f).any() else np.nan
-			n_bad = int(np.count_nonzero(~np.isfinite(mu_f) | ~np.isfinite(sd_f)))
-			n_zero = int(np.count_nonzero(sd_f == 0))
-
-			if not plot_multiple_frb:
-				logging.info(
-					f"[baseline:{label}] {s_name}: mu_med={mu_med:.3g}, mu_mean={mu_mean:.3g}, "
-					f"sd_med={sd_med:.3g} [{sd_p16:.3g},{sd_p84:.3g}], "
-					f"median(|mu|/sd)={mu_abs_over_sd_med:.3g}, bad_ch={n_bad}, zero_sd={n_zero}"
-				)
-
-		# Simple outlier checks vs I-channel
-		I_sd = np.nanstd(dspec[0, :, bl_mask], axis=1, ddof=1)
-		I_sd_med = float(np.nanmedian(I_sd))
-		if np.isfinite(I_sd_med) and I_sd_med > 0:
-			for s_idx, s_name in enumerate(names):
-				sd = np.nanstd(dspec[s_idx, :, bl_mask], axis=1, ddof=1)
-				ratio = sd / I_sd_med
-				hi = np.where(ratio > 3.0)[0]   # >3x I median std
-				lo = np.where(ratio < 0.3)[0]   # <0.3x I median std
-				if not plot_multiple_frb and (hi.size or lo.size):
-					logging.info(
-						f"[baseline:{label}] {s_name}: outlier std channels: "
-						f"high>{3.0}x: {hi[:8].tolist()}... ({hi.size} total), "
-						f"low<{0.3}x: {lo[:8].tolist()}... ({lo.size} total)"
-					)
-	except Exception as e:
-		if not plot_multiple_frb:
-			logging.warning(f"[baseline:{label}] diagnostics failed: {e}")
-
-
 
 
 def _resolve_polarisation(lfrac_i_raw, vfrac_i_raw):
@@ -853,6 +756,118 @@ def _synthesise_microshots_per_shot(shots, tau_eff, freq_mhz, time_ms, time_res_
 	return out
 
 
+def _positive_finite(value):
+	"""True if value converts to a finite float above zero."""
+	try:
+		return value is not None and np.isfinite(float(value)) and float(value) > 0
+	except (TypeError, ValueError):
+		return False
+
+
+def _apply_sweep_value(gdict, sd_dict, sweep_mode, xname, variation_parameter):
+	"""
+	Set the swept parameter in place: its micro standard deviation (sweep_mode 'sd') or its
+	component mean (sweep_mode 'mean'). Nothing happens without a sweep value or with mode 'none'.
+	"""
+	if variation_parameter is None or xname is None or sweep_mode == "none":
+		return
+	if sweep_mode == "sd":
+		var_key = f"sd_{xname}"
+		if var_key not in sd_dict:
+			raise ValueError(f"Variance key '{var_key}' not found for standard deviation sweep.\n",
+							 f"Ensure {xname} exists in gparams.toml and can be varied.")
+		arr = np.array(sd_dict[var_key], copy=True)
+		if arr.ndim == 0:
+			arr = np.array([arr], dtype=float)
+		arr[0] = float(variation_parameter)
+		sd_dict[var_key] = arr
+	elif sweep_mode == "mean":
+		if xname not in gdict:
+			raise ValueError(f"Base parameter '{xname}' not found in gdict for mean sweep.\n",
+							 f"Ensure {xname} exists in gparams.toml.")
+		base = np.array(gdict[xname], copy=True)
+		if base.ndim == 0:
+			gdict[xname] = float(variation_parameter)
+		else:
+			gdict[xname] = np.full_like(base, float(variation_parameter), dtype=float)
+
+
+def _apply_legacy_propagation(comp_dsps, tau, sd_tau, RM_global, RM_order, freq_mhz, time_res_ms,
+							  ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt, plot_multiple_frb):
+	"""
+	Without a propagation chain: global RM applied before scattering ('pre'), then each component
+	scattered with its own tau (only when the microshots are not individually scattered). Modifies
+	the list of component dspecs in place.
+	"""
+	if RM_global != 0.0 and RM_order == "pre":
+		for g_b in range(len(comp_dsps)):
+			comp_dsps[g_b] = rm_correct_dspec(comp_dsps[g_b], freq_mhz, -RM_global, ref_freq_mhz=ref_freq_mhz)
+		if not plot_multiple_frb:
+			logging.info("Applied global RM pre-scattering: RM=%.2f rad/m2 (ref=%.1f MHz)", RM_global, ref_freq_mhz)
+
+	if sd_tau == 0:
+		for g_b, buf in enumerate(comp_dsps):
+			if float(tau[g_b]) > 0:
+				tau_cms = float(tau[g_b]) * (freq_mhz / ref_freq_mhz) ** sc_idx
+				comp_dsps[g_b] = scatter_dspec(buf, time_res_ms, tau_cms, screen=sc_screen,
+											   drm_dt=sc_drm_dt, freq_mhz=freq_mhz)
+				if not plot_multiple_frb:
+					logging.info("Applied component %d scattering with tau=%.2f ms at %.1f MHz (index=%.2f, screen=%s, dRM/dt_delay=%.3g rad/m2/ms)",
+								 g_b, float(tau[g_b]), ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt)
+
+
+def _measure_and_derotate_rm(dspec, freq_mhz, time_ms, intrinsic_width_bins, buffer_frac,
+							 ref_freq_mhz, derotate, plot_multiple_frb):
+	"""Measure the RM by RM synthesis and, if derotate, remove it (sign chosen by the larger L/I)."""
+	try:
+		measured_rm, measured_rm_err = measure_rm(dspec, freq_mhz, time_ms, intrinsic_width_bins, buffer_frac)
+		if not derotate:
+			if not plot_multiple_frb:
+				logging.info("Measured RM = %.2f ± %.2f rad/m2; derotation disabled by config, leaving dspec unchanged.",
+							 measured_rm, measured_rm_err)
+		elif np.isfinite(measured_rm) and np.abs(measured_rm) > 0.0:
+			dspec, chosen_sign, Lbest = derotate_measured_rm(dspec, freq_mhz, measured_rm, ref_freq_mhz)
+			if not plot_multiple_frb:
+				logging.info("Measured RM = %.2f ± %.2f rad/m2; applied derotation (ref=%.1f MHz, sign=%s); L/I=%.3f",
+							 measured_rm, measured_rm_err, ref_freq_mhz, chosen_sign, Lbest)
+		else:
+			logging.info("Measured RM not significant; skipping RM correction")
+	except Exception as e:
+		logging.warning("RM measurement in psn_dspec failed (%s). Proceeding without RM correction.", str(e))
+	return dspec
+
+
+def _expected_pa_variances(A, width, tau, sd_PA, N_tot, mg_width_low, mg_width_high, time_ms, time_res_ms,
+						   plot_multiple_frb):
+	"""(detailed, basic) analytic expectations of the PA variance in deg^2, printed for single runs."""
+	exp_V_PA_deg2, _, _, _, _ = _expected_pa_variance(
+		tau=np.mean(tau),
+		sigma_deg=float(sd_PA),
+		N=N_tot,
+		width=np.mean(width),
+		A=np.mean(A),
+		A_sd=np.std(A),
+		time_ms=time_ms,
+		mg_width_low=float(mg_width_low) if np.ndim(mg_width_low) == 0 else float(mg_width_low[0]),
+		mg_width_high=float(mg_width_high) if np.ndim(mg_width_high) == 0 else float(mg_width_high[0]),
+		n_width_samples=100,
+	)
+	exp_V_PA_deg2_basic = _expected_pa_variance_basic(
+		width=float(np.nanmean(width)),
+		mg_width_low=float(np.nanmean(mg_width_low)),
+		mg_width_high=float(np.nanmean(mg_width_high)),
+		tau=float(tau) if np.ndim(tau) == 0 else float(tau[0]),
+		sigma_deg=float(sd_PA),
+		N=N_tot,
+		time_res_ms=time_res_ms
+	)
+	if not plot_multiple_frb:
+		print(f"tau={tau[0]:.2f}:"
+			  f"Expected PA variance (detailed)={exp_V_PA_deg2:.2f}, "
+			  f"Expected PA variance (basic)={exp_V_PA_deg2_basic:.2f}")
+	return exp_V_PA_deg2, exp_V_PA_deg2_basic
+
+
 def psn_dspec(
 	dspec_params,
 	plot_multiple_frb,
@@ -895,32 +910,10 @@ def psn_dspec(
 	}
 	sd_dict = {k: np.array(v, copy=True) for k, v in sd_dict.items()}
 
-	is_mean_sweep = (sweep_mode == "mean")
-	is_variance_sweep = (sweep_mode == "sd")
-
-	if variation_parameter is not None and xname is not None and sweep_mode != "none":
-		if is_variance_sweep:
-			var_key = f"sd_{xname}"
-			if var_key not in sd_dict:
-				raise ValueError(f"Variance key '{var_key}' not found for standard deviation sweep.\n",
-									f"Ensure {xname} exists in gparams.toml and can be varied.")
-			arr = np.array(sd_dict[var_key], copy=True)
-			if arr.ndim == 0:
-				arr = np.array([arr], dtype=float)
-			arr[0] = float(variation_parameter)
-			sd_dict[var_key] = arr
-		elif is_mean_sweep:
-			if xname not in gdict:
-				raise ValueError(f"Base parameter '{xname}' not found in gdict for mean sweep.\n",
-									f"Ensure {xname} exists in gparams.toml.")
-			base = np.array(gdict[xname], copy=True)
-			if base.ndim == 0:
-				gdict[xname] = float(variation_parameter)
-			else:
-				gdict[xname] = np.full_like(base, float(variation_parameter), dtype=float)
+	_apply_sweep_value(gdict, sd_dict, sweep_mode, xname, variation_parameter)
 
 	# Disable micro variance if mean sweep so only deterministic change remains
-	if is_mean_sweep:
+	if sweep_mode == "mean":
 		sd_dict = _disable_micro_variance_for_swept_base(sd_dict, xname)
 	
 	t0              = gdict['t0']
@@ -987,23 +980,8 @@ def psn_dspec(
 	# When a chain is configured it takes precedence over the legacy
 	# scattering/rm sections: all screens are applied in the chain order below.
 	if chain_steps is None:
-		# ADD GLOBAL RM PRE-SCATTERING (if specified)
-		if RM_global != 0.0 and RM_order == "pre":
-			for g_b in range(len(comp_dsps)):
-				comp_dsps[g_b] = rm_correct_dspec(comp_dsps[g_b], freq_mhz, -RM_global, ref_freq_mhz=ref_freq_mhz)
-			if not plot_multiple_frb:
-				logging.info("Applied global RM pre-scattering: RM=%.2f rad/m2 (ref=%.1f MHz)", RM_global, ref_freq_mhz)
-
-		# Envelope scattering applied per component so each keeps its own tau
-		if sd_tau == 0:
-			for g_b, buf in enumerate(comp_dsps):
-				if float(tau[g_b]) > 0:
-					tau_cms = float(tau[g_b]) * (freq_mhz / ref_freq_mhz) ** sc_idx
-					comp_dsps[g_b] = scatter_dspec(buf, time_res_ms, tau_cms, screen=sc_screen,
-												   drm_dt=sc_drm_dt, freq_mhz=freq_mhz)
-					if not plot_multiple_frb:
-						logging.info("Applied component %d scattering with tau=%.2f ms at %.1f MHz (index=%.2f, screen=%s, dRM/dt_delay=%.3g rad/m2/ms)",
-										g_b, float(tau[g_b]), ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt)
+		_apply_legacy_propagation(comp_dsps, tau, sd_tau, RM_global, RM_order, freq_mhz, time_res_ms,
+								  ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt, plot_multiple_frb)
 
 	for buf in comp_dsps:
 		dspec += buf
@@ -1045,28 +1023,9 @@ def psn_dspec(
 		V_params[f"meas_var_{key}"] = var
 
 	# Apply target-SNR scaling only when a positive target is explicitly provided.
-	use_target_snr = False
-	try:
-		if target_snr is not None:
-			tsnr = float(target_snr)
-			if np.isfinite(tsnr) and tsnr > 0:
-				use_target_snr = True
-	except (TypeError, ValueError):
-		use_target_snr = False
-
-	if use_target_snr:
-		sefd = scale_dspec_to_target_snr(
-			target_snr_mode,
-			float(target_snr),
-			dspec_params,
-			dspec,
-			freq_mhz,
-			time_res_ms,
-			buffer_frac,
-			sefd,
-			plot_multiple_frb,
-			time_ms,
-		)
+	if _positive_finite(target_snr):
+		sefd = scale_dspec_to_target_snr(target_snr_mode, float(target_snr), dspec_params, dspec, freq_mhz,
+										 time_res_ms, buffer_frac, sefd, plot_multiple_frb, time_ms)
 
 	if sefd > 0:
 		dspec, _, snr = add_noise(dspec_params,
@@ -1083,54 +1042,8 @@ def psn_dspec(
 	
 
 	if np.any(np.asarray(RM, dtype=float) != 0.0) or np.any(np.asarray(sd_rm, dtype=float) != 0.0)  or RM_global != 0.0:
-		# Always attempt to measure RM; application of the derotation is optional.
-		try:
-			# On/off mask from frequency-summed I
-			I_ts = np.nansum(dspec[0], axis=0)
-			intrinsic_width_bins = gdict["width"][0] / time_res_ms
-			_, offpulse_mask, _ = on_off_pulse_masks_from_profile(
-				I_ts, intrinsic_width_bins=intrinsic_width_bins, frac=0.95, buffer_frac=buffer_frac
-			)
-			_, noisespec = estimate_noise_with_offpulse_mask(dspec, offpulse_mask, robust=True)
-
-			res_rmtool = estimate_rm(
-				dspec, freq_mhz, time_ms, noisespec,
-				phi_range=1.0e3, dphi=1.0, outdir='.', save=False, show_plots=False
-			)
-			measured_rm = float(res_rmtool[0])
-			measured_rm_err = float(res_rmtool[1])
-
-			if derotate:
-				def _int_Lfrac(cube):
-					I = np.nansum(cube[0], axis=0)
-					Q = np.nansum(cube[1], axis=0)
-					U = np.nansum(cube[2], axis=0)
-					on_mask, _, _ = on_off_pulse_masks_from_profile(
-						I, intrinsic_width_bins=intrinsic_width_bins, frac=0.95, buffer_frac=buffer_frac
-					)
-					I_int = float(np.nansum(I[on_mask]))
-					L_int = float(np.nansum(np.sqrt(Q[on_mask]**2 + U[on_mask]**2)))
-					return (L_int / I_int) if I_int > 0 else 0.0
-
-				if np.isfinite(measured_rm) and np.abs(measured_rm) > 0.0:
-					cand_pos = rm_correct_dspec(dspec, freq_mhz, +measured_rm, ref_freq_mhz=ref_freq_mhz)
-					cand_neg = rm_correct_dspec(dspec, freq_mhz, -measured_rm, ref_freq_mhz=ref_freq_mhz)
-					Lpos = _int_Lfrac(cand_pos)
-					Lneg = _int_Lfrac(cand_neg)
-					dspec = cand_pos if Lpos >= Lneg else cand_neg
-					chosen_sign = '+' if Lpos >= Lneg else '-'
-					Lbest = max(Lpos, Lneg)
-					if not plot_multiple_frb:
-						logging.info("Measured RM = %.2f ± %.2f rad/m2; applied derotation (ref=%.1f MHz, sign=%s); L/I=%.3f",
-								 measured_rm, measured_rm_err, ref_freq_mhz, chosen_sign, Lbest)
-				else:
-					logging.info("Measured RM not significant; skipping RM correction")
-			else:
-				if not plot_multiple_frb:
-					logging.info("Measured RM = %.2f ± %.2f rad/m2; derotation disabled by config, leaving dspec unchanged.",
-							 measured_rm, measured_rm_err)
-		except Exception as e:
-			logging.warning("RM measurement in psn_dspec failed (%s). Proceeding without RM correction.", str(e))
+		dspec = _measure_and_derotate_rm(dspec, freq_mhz, time_ms, intrinsic_width_bins, buffer_frac,
+										 ref_freq_mhz, derotate, plot_multiple_frb)
 
 	# Off-pulse baseline correction (per Stokes, per frequency channel)
 	if baseline_correct is not None:
@@ -1143,53 +1056,17 @@ def psn_dspec(
 
 
 	N_tot = int(np.nansum(N))
-	exp_V_PA_deg2 = None
+	exp_V_PA_deg2 = exp_V_PA_deg2_basic = None
 	if diagnostics and (sd_PA > 0) and (N_tot > 1):
-		actual_A_mean = np.mean(A)
-		actual_A_std = np.std(A)
-		actual_width_mean = np.mean(width)
-		actual_tau_mean = np.mean(tau)
-		exp_V_PA_deg2, _, _, _, N_eff_diag = _expected_pa_variance(
-			tau=actual_tau_mean,  
-			sigma_deg=float(sd_PA),
-			N=N_tot,
-			width=actual_width_mean,
-			A=actual_A_mean,
-			A_sd=actual_A_std,
-			time_ms=time_ms,
-			mg_width_low=float(mg_width_low) if np.ndim(mg_width_low) == 0 else float(mg_width_low[0]),
-			mg_width_high=float(mg_width_high) if np.ndim(mg_width_high) == 0 else float(mg_width_high[0]),
-			n_width_samples=100,
-		)
-
-		# Compute on-pulse mask as in your code
-		#plot_Neff_vs_time(time_ms, N_eff_t_diag)
-
-		exp_V_PA_deg2_basic = _expected_pa_variance_basic(
-			width=float(np.nanmean(width)),
-			mg_width_low=float(np.nanmean(mg_width_low)),
-			mg_width_high=float(np.nanmean(mg_width_high)),
-			tau=float(tau) if np.ndim(tau) == 0 else float(tau[0]),
-			sigma_deg=float(sd_PA),
-			N=N_tot,
-			time_res_ms=time_res_ms
-		)
-
-		if not plot_multiple_frb:
-			print(f"tau={tau[0]:.2f}:"
-				  f"Expected PA variance (detailed)={exp_V_PA_deg2:.2f}, "
-				  f"Expected PA variance (basic)={exp_V_PA_deg2_basic:.2f}")
-
-	else:
-		exp_V_PA_deg2 = None
-		exp_V_PA_deg2_basic = None
+		exp_V_PA_deg2, exp_V_PA_deg2_basic = _expected_pa_variances(
+			A, width, tau, sd_PA, N_tot, mg_width_low, mg_width_high, time_ms, time_res_ms, plot_multiple_frb)
 
 	# Only the PA variance has an analytic expectation; the other entries are placeholders.
 	exp_vars = {f'exp_var_{k}': None for k in ('t0', 'A', 'width', 'spec_idx', 'tau', 'PA', 'DM', 'RM',
 	                                          'lfrac', 'vfrac', 'dPA', 'band_centre_mhz', 'band_width_mhz')}
 	exp_vars['exp_var_PA'] = [exp_V_PA_deg2, exp_V_PA_deg2_basic]
 
-	segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac, skip_rm=True, remove_pa_trend=True)
+	segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac, skip_rm=True)
 	return dspec, snr, V_params, exp_vars, segments
 
 
@@ -1255,7 +1132,7 @@ def fold_dspec(
 
 	snr_mean = float(np.nanmean([s for s in all_snrs if s is not None])) if any(s is not None for s in all_snrs) else None
 
-	segments = compute_segments(folded, dspec_params.freq_mhz, dspec_params.time_ms, dspec_params, dspec_params.buffer_frac, skip_rm=True, remove_pa_trend=True)
+	segments = compute_segments(folded, dspec_params.freq_mhz, dspec_params.time_ms, dspec_params, dspec_params.buffer_frac, skip_rm=True)
 
 	return folded, snr_mean, last_V_params, last_exp_vars, segments
 

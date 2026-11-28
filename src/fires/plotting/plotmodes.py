@@ -201,7 +201,7 @@ def basic_plots(fname, frb_data, mode, out_dir, plot_config=None, buffer_frac=No
 		)
 
 	ts_data, corr_dspec, noise_spec, noise_stokes = process_dspec(
-		plot_dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=True, remove_pa_trend=True
+		plot_dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=True
 	)
 
 	iquvt = ts_data.iquvt
@@ -2649,10 +2649,10 @@ def _process_observational_data(obs_data_path, obs_params_path, gauss_file, sim_
 		dspec = np.concatenate([dspec, zeros], axis=0)
 
 	# Process full-band once (used for metadata and some fallbacks)
-	ts_data_full, corr_dspec, noisespec_full, _ = process_dspec(dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=True, remove_pa_trend=True)
+	ts_data_full, corr_dspec, noisespec_full, _ = process_dspec(dspec, freq_mhz, dspec_params, buffer_frac, skip_rm=True)
 
 	# Compute per-window measures once
-	segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=buffer_frac, skip_rm=True, remove_pa_trend=True)
+	segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=buffer_frac, skip_rm=True)
 
 	measured = {q: _extract_value_from_segments(segments, q, phase_window, freq_window) for q in ('Lfrac', 'Vfrac', 'Vpsi')}
 	logging.info(
@@ -2684,7 +2684,7 @@ def _process_observational_data(obs_data_path, obs_params_path, gauss_file, sim_
 	# Error estimates in the requested dspec window
 	freq_slc = _get_freq_window_indices(freq_window, freq_mhz)
 	freq_win = freq_mhz[freq_slc] if isinstance(freq_slc, slice) else freq_mhz
-	ts_data_win, _, _, _ = process_dspec(dspec[:, freq_slc, :], freq_win, dspec_params, buffer_frac, skip_rm=True, remove_pa_trend=True)
+	ts_data_win, _, _, _ = process_dspec(dspec[:, freq_slc, :], freq_win, dspec_params, buffer_frac, skip_rm=True)
 
 	I_profile = ts_data_win.iquvt[0]
 	L_profile = ts_data_win.Lts
