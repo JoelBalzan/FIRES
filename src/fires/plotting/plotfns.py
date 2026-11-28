@@ -243,8 +243,8 @@ def plot_dpa(fname, outdir, noise_stokes, frbdat, tmsarr, ntp, save, figsize, sh
 	"""
 	logging.info("Calculating dpa slope from %d points \n" % (2 * ntp + 1))
 
-	phits = frbdat.phits
-	ephits = frbdat.ephits
+	phits = frbdat.phits.copy()  # masked below; leave the caller's profile untouched
+	ephits = frbdat.ephits.copy()
 	iquvt = frbdat.iquvt
 
 		
