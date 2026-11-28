@@ -3,18 +3,17 @@ import logging
 import os
 import sys
 import traceback
-from email import parser
 from inspect import signature
-from pathlib import Path
-
-import numpy as np
+from types import SimpleNamespace
 
 from fires.config.schema import parse_fires_config
 from fires.core.genfrb import generate_frb
-from fires.plotting.plotmodes import plot_modes
+from fires.plotting.plot_helper import set_pub_col
+from fires.plotting.plotmodes import configure_matplotlib_from_config, plot_modes
 from fires.utils import config as cfg
-from fires.utils.params import EMISSION_KEYS, MEAN_ALIASES, SD_ALIASES, canonical_emission_key
-from fires.utils.utils import LOG, init_logging, normalise_freq_window, normalise_phase_window
+from fires.utils.config import apply_config_overrides
+from fires.utils.params import EMISSION_KEYS, canonical_emission_key
+from fires.utils.utils import init_logging, normalise_freq_window, normalise_phase_window
 
 
 def setup_logging(verbose: bool):
@@ -51,11 +50,6 @@ def parse_param_overrides(overrides):
         else:
             config_overrides[key] = value
     return emission_overrides, config_overrides
-
-
-def apply_config_overrides(raw_config: dict, overrides: dict) -> None:
-    from fires.utils.config import apply_config_overrides as _apply
-    _apply(raw_config, overrides)
 
 
 def apply_plot_overrides(plot_config, overrides):
@@ -148,7 +142,7 @@ def print_sweep_info(args):
     print(f"{canonical}\t{start}\t{stop}\t{step}")
 
 
-def main():
+def _build_parser():
     parser = argparse.ArgumentParser(
         description="FIRES: The Fast, Intense Radio Emission Simulator. Simulate Fast Radio Bursts (FRBs) with scattering and polarisation effects",
         formatter_class=argparse.RawTextHelpFormatter,
@@ -260,6 +254,11 @@ def main():
         "--obs-params", type=str, default=None, metavar="",
         help="Path to parameters file for observational data."
     )
+    return parser
+
+
+def main():
+    parser = _build_parser()
     if len(sys.argv) == 1:
         parser.print_help()
         return 0
@@ -280,8 +279,6 @@ def main():
         return 0
 
     resolved_master = cfg.find_config_file("fires", config_dir=args.config_dir)
-    use_master = resolved_master is not None
-    master_cfg = None
     try:
         emission_param_overrides, config_overrides = parse_param_overrides(args.override_param)
         raw_master_config = cfg.load_params("fires", override_path=resolved_master)
@@ -295,60 +292,13 @@ def main():
         parser.error(f"Failed to load master config {resolved_master}: {e}")
 
     write_output = bool(getattr(args, 'write_output', True))
-    try:
-        raw_out = raw_master_config.get('output', {}) if raw_master_config is not None else {}
-        if 'write' in raw_out:
-            logging.warning("Config key 'output.write' is deprecated; use --no-write to disable writing. Ignoring config value.")
-    except Exception:
-        pass
+    if 'write' in (raw_master_config.get('output', {}) or {}):
+        logging.warning("Config key 'output.write' is deprecated; use --no-write to disable writing. Ignoring config value.")
+    run = _run_settings(master_cfg)
 
-    seed = master_cfg.meta.seed
-    ncpu = int(master_cfg.numerics.n_cpus)
-    _slurm_n = os.environ.get("SLURM_CPUS_PER_TASK") or os.environ.get("SLURM_CPUS_ON_NODE") or os.environ.get("SLURM_CPUS_PER_NODE")
-    if _slurm_n:
-        try:
-            _slurm_val = int(_slurm_n)
-            if _slurm_val > 0:
-                ncpu = _slurm_val
-                logging.info(f"Overriding n_cpus from environment: {ncpu}")
-        except Exception:
-            pass
-    nseed = int(master_cfg.numerics.nseed)
-    buffer_frac = None
-    try:
-        buffer_frac = float(master_cfg.analysis.buffer_fraction)
-    except Exception:
-        buffer_frac = None
-    sefd = float(master_cfg.observation.sefd)
-    target_snr = float(master_cfg.observation.target_snr) if master_cfg.observation.target_snr is not None else None
-    if target_snr is not None and target_snr <= 0:
-        target_snr = None
-    baseline_correct = master_cfg.observation.baseline_correct
-    if isinstance(baseline_correct, bool) and not baseline_correct:
-        baseline_correct = None
-    if bool(master_cfg.analysis.sweep.enable):
-        sweep_mode = str(master_cfg.analysis.sweep.mode).lower()
-    else:
-        sweep_mode = "none"
-    logstep = None
-    if master_cfg.analysis.sweep.parameter.log_steps is not None:
-        logstep = int(master_cfg.analysis.sweep.parameter.log_steps)
-
-    plot_config = {}
-    try:
-        if args.plot_config:
-            resolved_plot = cfg.find_config_file("plotparams", config_dir=args.plot_config)
-            plot_config = cfg.load_params("plotparams", str(resolved_plot))
-        else:
-            resolved_plot = cfg.find_config_file("plotparams", config_dir=args.config_dir)
-            plot_config = cfg.load_params("plotparams", str(resolved_plot))
-    except Exception as e:
-        logging.warning(f"Could not load plot config: {e}. Using defaults.")
-        plot_config = {}
-
+    plot_config = _load_plot_config(args)
     args.freq_window = normalise_freq_window(args.freq_window, target='dspec')
     args.phase_window = normalise_phase_window(args.phase_window, target='dspec')
-
     try:
         window_pairs = parse_compare_windows(args.compare_windows)
     except ValueError as e:
@@ -356,113 +306,75 @@ def main():
 
     if args.plot[0] not in plot_modes and args.plot[0] not in ("all", "None"):
         parser.error(f"Invalid plot mode: {args.plot[0]}")
-
     selected_plot_mode = plot_modes[args.plot[0]] if args.plot[0] in plot_modes else plot_modes['lvpa']
-
-    global data_directory
-    data_directory = args.output_dir
 
     save_plots = plot_config.get('general', {}).get('save_plots', False)
     show_plots = plot_config.get('general', {}).get('show_plots', True)
-
     if selected_plot_mode.requires_multiple_frb and (not save_plots) and (not show_plots) and (not write_output):
         write_output = True
         logging.info("Batch run with save_plots/show_plots disabled: forcing writing outputs to disk")
-
     if write_output or save_plots:
         os.makedirs(args.output_dir, exist_ok=True)
-        logging.info(f"Output directory: '{data_directory}' \n")
+        logging.info(f"Output directory: '{args.output_dir}' \n")
 
-    try:
-        if emission_param_overrides:
-            logging.info(f"Emission parameter overrides: {emission_param_overrides}")
-        all_param_overrides = emission_param_overrides
-    except ValueError as e:
-        parser.error(str(e))
-
+    if emission_param_overrides:
+        logging.info(f"Emission parameter overrides: {emission_param_overrides}")
     try:
         plot_config = apply_plot_overrides(plot_config, args.override_plot)
     except ValueError as e:
         parser.error(str(e))
 
-    from fires.plotting.plot_helper import set_pub_col
     if args.pub_col is not None:
         set_pub_col(args.pub_col)
-    from fires.plotting.plotmodes import configure_matplotlib_from_config
     configure_matplotlib_from_config(plot_config)
 
-    # Initialise all conditional variables to None before branching
-    FRB = None
-    gdict = None
-    frb_dict = None
-    segments = None
-
+    FRB = gdict = frb_dict = segments = None
     try:
         base_kwargs = dict(
             data=args.sim_data, frb_id=args.frb_identifier, sim_file=None,
             gauss_file=None, scint_file=None,
-            master_file=str(resolved_master) if use_master and resolved_master is not None else None,
+            master_file=str(resolved_master) if resolved_master is not None else None,
             out_dir=args.output_dir, write=write_output, save_dspec=args.save_dspec,
-            mode=args.mode, seed=seed, nseed=None, sefd=sefd, n_cpus=None,
+            mode=args.mode, seed=run.seed, sefd=run.sefd,
             plot_mode=selected_plot_mode, phase_window=args.phase_window,
-            freq_window=args.freq_window, buffer_frac=buffer_frac, sweep_mode=None,
-            target_snr=target_snr, obs_data=args.obs_data, obs_params=args.obs_params,
-            param_overrides=all_param_overrides, logstep=None,
-            baseline_correct=baseline_correct, master_raw_config=raw_master_config,
+            freq_window=args.freq_window, buffer_frac=run.buffer_frac,
+            target_snr=run.target_snr, param_overrides=emission_param_overrides,
+            baseline_correct=run.baseline_correct, master_raw_config=raw_master_config,
             tscrunch=args.tscrunch, fscrunch=args.fscrunch,
         )
         if selected_plot_mode.requires_multiple_frb:
             if args.sim_data is None:
-                logging.info(f"Processing with {ncpu} threads. \n")
-            base_kwargs.update(dict(
-                nseed=nseed, n_cpus=ncpu, sweep_mode=sweep_mode,
-                obs_data=None, obs_params=None, logstep=logstep,
-            ))
-            frb_dict = generate_frb(**base_kwargs)
+                logging.info(f"Processing with {run.ncpu} threads. \n")
+            frb_dict = generate_frb(**base_kwargs, nseed=run.nseed, n_cpus=run.ncpu, sweep_mode=run.sweep_mode,
+                                    obs_data=None, obs_params=None, logstep=run.logstep)
         else:
-            base_kwargs.update(dict(
-                nseed=None, n_cpus=None, sweep_mode=None,
-                obs_data=args.obs_data, obs_params=args.obs_params, logstep=None,
-            ))
-            FRB, noisespec, gdict, segments = generate_frb(**base_kwargs)
+            FRB, noisespec, gdict, segments = generate_frb(**base_kwargs, nseed=None, n_cpus=None, sweep_mode=None,
+                                                           obs_data=args.obs_data, obs_params=args.obs_params,
+                                                           logstep=None)
 
         if args.sim_data is None:
-            print(f"Simulation completed. \n")
+            print("Simulation completed. \n")
 
         if 'None' not in args.plot and (save_plots or show_plots):
+            plotting_args = {
+                "fname": args.frb_identifier,
+                "frb_data": FRB,
+                "gdict": gdict,
+                "frb_dict": frb_dict,
+                "out_dir": args.output_dir,
+                "phase_window": args.phase_window,
+                "freq_window": args.freq_window,
+                "compare_windows": window_pairs,
+                "obs_data": args.obs_data,
+                "obs_params": args.obs_params,
+                "gauss_file": str(resolved_master),
+                "sim_file": str(resolved_master),
+                "plot_config": plot_config,
+                "buffer_frac": run.buffer_frac,
+                "segments": segments,
+            }
             for plot_mode in args.plot:
-                try:
-                    # 'all' is handled by basic_plots (the lvpa mode's function) with mode='all'
-                    plot_mode_obj = plot_modes['lvpa'] if plot_mode == 'all' else plot_modes.get(plot_mode)
-                    if plot_mode_obj is None:
-                        print(f"Error: Plot mode '{plot_mode}' is not defined in plotmodes.py. \n")
-                        continue
-                    plotting_args = {
-                        "fname": args.frb_identifier,
-                        "frb_data": FRB,
-                        "mode": plot_mode,
-                        "gdict": gdict,
-                        "frb_dict": frb_dict,
-                        "out_dir": data_directory,
-                        "phase_window": args.phase_window,
-                        "freq_window": args.freq_window,
-                        "compare_windows": window_pairs,
-                        "obs_data": args.obs_data,
-                        "obs_params": args.obs_params,
-                        "gauss_file": str(resolved_master),
-                        "sim_file": str(resolved_master),
-                        "plot_config": plot_config,
-                        "buffer_frac": buffer_frac,
-                        "segments": segments,
-                    }
-                    plot_function = plot_mode_obj.plot_func
-                    plot_func_params = signature(plot_function).parameters
-                    filtered_args = {key: value for key, value in plotting_args.items() if key in plot_func_params}
-                    plot_function(**filtered_args)
-                except Exception as e:
-                    logging.error(f"An error occurred while plotting '{plot_mode}': {e} \n")
-                    if args.verbose:
-                        traceback.print_exc()
+                _run_plot_mode(plot_mode, plotting_args, args.verbose)
         else:
             logging.info("No plots generated. \n")
     except Exception as e:
@@ -470,6 +382,72 @@ def main():
         if args.verbose:
             traceback.print_exc()
         return 1
+
+
+def _run_settings(master_cfg):
+    """Run-wide numbers from the parsed fires.toml (seed, CPUs, noise, S/N target, sweep)."""
+    ncpu = int(master_cfg.numerics.n_cpus)
+    slurm_n = (os.environ.get("SLURM_CPUS_PER_TASK") or os.environ.get("SLURM_CPUS_ON_NODE")
+               or os.environ.get("SLURM_CPUS_PER_NODE"))
+    if slurm_n:
+        try:
+            if int(slurm_n) > 0:
+                ncpu = int(slurm_n)
+                logging.info(f"Overriding n_cpus from environment: {ncpu}")
+        except Exception:
+            pass
+    try:
+        buffer_frac = float(master_cfg.analysis.buffer_fraction)
+    except Exception:
+        buffer_frac = None
+    obs = master_cfg.observation
+    target_snr = float(obs.target_snr) if obs.target_snr is not None else None
+    if target_snr is not None and target_snr <= 0:
+        target_snr = None
+    baseline_correct = obs.baseline_correct
+    if isinstance(baseline_correct, bool) and not baseline_correct:
+        baseline_correct = None
+    sweep = master_cfg.analysis.sweep
+    log_steps = sweep.parameter.log_steps
+    return SimpleNamespace(
+        seed=master_cfg.meta.seed,
+        ncpu=ncpu,
+        nseed=int(master_cfg.numerics.nseed),
+        buffer_frac=buffer_frac,
+        sefd=float(obs.sefd),
+        target_snr=target_snr,
+        baseline_correct=baseline_correct,
+        sweep_mode=str(sweep.mode).lower() if bool(sweep.enable) else "none",
+        logstep=int(log_steps) if log_steps is not None else None,
+    )
+
+
+def _load_plot_config(args):
+    """plotparams.toml from --plot-config, else from --config-dir or the user/package default; {} on failure."""
+    try:
+        resolved_plot = cfg.find_config_file("plotparams", config_dir=args.plot_config or args.config_dir)
+        return cfg.load_params("plotparams", str(resolved_plot))
+    except Exception as e:
+        logging.warning(f"Could not load plot config: {e}. Using defaults.")
+        return {}
+
+
+def _run_plot_mode(plot_mode, plotting_args, verbose):
+    """Call one plot mode's function with the arguments it accepts; log (not raise) any error."""
+    try:
+        # 'all' is handled by basic_plots (the lvpa mode's function) with mode='all'
+        plot_mode_obj = plot_modes['lvpa'] if plot_mode == 'all' else plot_modes.get(plot_mode)
+        if plot_mode_obj is None:
+            print(f"Error: Plot mode '{plot_mode}' is not defined in plotmodes.py. \n")
+            return
+        plot_function = plot_mode_obj.plot_func
+        accepted = signature(plot_function).parameters
+        kwargs = dict(plotting_args, mode=plot_mode)
+        plot_function(**{key: value for key, value in kwargs.items() if key in accepted})
+    except Exception as e:
+        logging.error(f"An error occurred while plotting '{plot_mode}': {e} \n")
+        if verbose:
+            traceback.print_exc()
 
 
 if __name__ == "__main__":
