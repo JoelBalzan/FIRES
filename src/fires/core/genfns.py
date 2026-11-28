@@ -176,15 +176,15 @@ def _init_seed(seed: int | None, plot_multiple_frb: bool) -> int:
 def _disable_micro_variance_for_swept_base(sd_dict, xname):
 	"""
 	If sweeping a base parameter (e.g., 'tau'), disable its random micro-variance
-	by zeroing the corresponding '*_sd' entry (e.g., 'tau_sd') so the sweep
+	by zeroing the corresponding 'sd_*' entry (e.g., 'sd_tau') so the sweep
 	reflects only the base change.
 	Returns a modified copy of sd_dict (shallow copy; values may be arrays).
 	"""
-	if xname is None or xname.endswith("_sd"):
+	if xname is None or xname.startswith("sd_"):
 		return sd_dict
 
-	var_key = xname + "_sd"
-	if var_key is None or var_key not in sd_dict:
+	var_key = f"sd_{xname}"
+	if var_key not in sd_dict:
 		return sd_dict
 
 	# Shallow copy dict; copy value to avoid in-place side effects
