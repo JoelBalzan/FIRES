@@ -43,7 +43,7 @@ def _dynamic_spectrum_norm(dspec, plot_config, fixed_limits=True,
 	"""
 	general = plot_config.get('general', {}) if plot_config else {}
 	scale = str(general.get('dspec_scale', 'linear')).lower()
-	lower_pct = general.get('dspec_lower_percentile', 1)
+	lower_pct = general.get('dspec_lower_percentile', None)
 	upper_pct = general.get('dspec_upper_percentile', 99)
 
 	finite = np.asarray(dspec)[np.isfinite(dspec)]
@@ -51,7 +51,8 @@ def _dynamic_spectrum_norm(dspec, plot_config, fixed_limits=True,
 	config_vmin = general.get('dspec_vmin', None) if fixed_limits else None
 	config_vmax = general.get('dspec_vmax', None) if fixed_limits else None
 
-	vmin = 0.0
+	# Lower limit: dspec_vmin, else the dspec_lower_percentile of the data, else 0 (the default)
+	vmin = float(np.nanpercentile(finite, lower_pct)) if (lower_pct is not None and finite.size) else 0.0
 	if config_vmin is not None:
 		vmin = float(config_vmin)
 	vmax = np.nanpercentile(finite, upper_pct) if finite.size else 1.0
