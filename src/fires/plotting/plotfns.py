@@ -620,7 +620,7 @@ def _pa_leading_edge_inset(ax, I, time_ms, phits, pa_err_deg, dspec_params, buff
 		return
 	peak_idx = int(np.nanargmax(I))
 	peak_time = time_ms[peak_idx]
-	left_time = time_ms[left-1]
+	left_time = time_ms[max(left - 1, 0)]  # one bin before the window, but not wrapping to the end
 	if left > peak_idx:
 		logging.warning("Cannot build PA leading-edge inset: on-pulse left edge is after I peak.")
 		return
