@@ -118,7 +118,8 @@ def print_sweep_info(args):
     stop = param.get('stop', 0)
     step = param.get('step', 0)
     nm = name.lower().strip()
-    prefixes = ['meas_mean_', 'meas_std_', 'meas_var_', 'mean_', 'sd_']
+    is_sd = nm.startswith('sd_')
+    prefixes =['meas_mean_', 'meas_std_', 'meas_var_', 'mean_', 'sd_']
     for p in prefixes:
         if nm.startswith(p):
             nm = nm[len(p):]
@@ -139,6 +140,9 @@ def print_sweep_info(args):
         'n': 'N', 'mg_width_low': 'mg_width_low', 'mg_width_high': 'mg_width_high',
     }
     canonical = mapping.get(nm, 'UNKNOWN')
+    # Keep sd sweeps ('sd_<param>') distinct from mean sweeps of the same parameter
+    if is_sd and canonical != 'UNKNOWN':
+        canonical = 'pa_sigma_deg' if canonical in ('PA', 'pa_sigma_deg') else f"sd_{canonical}"
     print(f"{canonical}\t{start}\t{stop}\t{step}")
 
 
