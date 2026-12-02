@@ -184,7 +184,8 @@ def compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=0.1, sk
 		on_mask_slice = on_mask & slc_mask
 		Vpsi = pa_variance_deg2(phits[on_mask_slice])
 		Lfrac, Vfrac = _integrated_fractions_from_timeseries(Its, Qts, Uts, Vts, Lts, on_mask_slice)
-		return {"Vpsi": Vpsi, "Lfrac": Lfrac, "Vfrac": Vfrac}
+		return {"Vpsi": Vpsi, "Lfrac": Lfrac, "Vfrac": Vfrac,
+				"n_psi": int(np.count_nonzero(np.isfinite(phits[on_mask_slice])))}
 	phase_measures = {name: _measure_phase_slice(slc) for name, slc in phase_slices.items()}
 	n_chan = corr_dspec.shape[1]
 	fq = _freq_quarter_slices(n_chan)
@@ -197,7 +198,8 @@ def compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=0.1, sk
 		)
 		Vpsi = pa_variance_deg2(ph[on_m])
 		Lfrac, Vfrac = _integrated_fractions_from_timeseries(I, Q, U, V, L, on_m)
-		return {"Vpsi": Vpsi, "Lfrac": Lfrac, "Vfrac": Vfrac}
+		return {"Vpsi": Vpsi, "Lfrac": Lfrac, "Vfrac": Vfrac,
+				"n_psi": int(np.count_nonzero(np.isfinite(ph[on_m])))}
 	freq_measures = {name: _measure_freq_slice(slc) for name, slc in fq.items()}
 	global_stats = _collect_onoff_stats()
 	return {"phase": phase_measures, "freq": freq_measures, "global": global_stats}

@@ -373,7 +373,12 @@ Parameter sweep system for producing analytic plots (PA variance vs. swept param
 2. Slurm chunking optionally distributes `xvals` across array jobs.
 3. Tasks = `product(xvals, range(nseed))` are submitted to a `ProcessPoolExecutor`.
 4. Each task calls `_process_task()` → dispatches to `psn_dspec()` or `fold_dspec()`.
-5. Results are collected into `measures[xval]`, `snrs[xval]`, `V_params[xval]`, `exp_vars[xval]`.
+5. Each task returns its segment measures, microshot-parameter variances, S/N and seed; the expected PA variance
+   is computed once per sweep value in the parent process (it does not depend on the draw).
+6. `fires.utils.sweep_io.build_sweep_result()` stores them as one array per window and quantity at each sweep value
+   (`measures[x]["freq"]["all"]["Vpsi"]`, `snrs[x]`, `seeds[x]`, `V_params[x]["meas_var_PA_i"]`, `exp_vars[x]`),
+   with a `run_info` provenance block (FIRES version, git commit, emission model, target S/N, overrides, config).
+   The full layout is in the docstring of `fires/utils/sweep_io.py`; older sweep pickles are converted on load.
 
 ---
 

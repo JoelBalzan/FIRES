@@ -12,7 +12,7 @@ from tqdm import tqdm
 
 from fires.config.schema import parse_fires_config
 from fires.core.dspec import scatter_loaded_dspec
-from fires.core.genfns import efield_dspec, fold_dspec, psn_dspec
+from fires.core.genfns import efield_dspec, expected_pa_variance_at, fold_dspec, psn_dspec
 from fires.core.basicfns import (add_noise, compute_segments,
                                   correct_baseline, process_dspec,
                                   scale_dspec_to_target_snr, snr_onpulse)
@@ -24,6 +24,7 @@ from fires.utils.params import (COL_MAP, GDICT_KEYS, ComponentParams,
                                  StdDevParams, SweepSpec,
                                  canonical_emission_key)
 from fires.utils.slurm import (pool_workers_and_chunksize, slurm_chunk_xvals)
+from fires.utils.sweep_io import build_sweep_result, make_run_info, normalise_sweep_result
 from fires.utils.utils import dspecParams, simulated_frb
 
 logging.basicConfig(level=logging.INFO)
@@ -255,12 +256,12 @@ def _process_task(task, xname, plot_mode, dspec_params, target_snr=None, baselin
     base_seed = dspec_params.seed
     current_seed = (base_seed + realisation) if base_seed is not None else None
     local_params = dspec_params._replace(seed=current_seed)
-    _, snr, V_params, exp_vars, measures = _simulate(
+    _, snr, V_params, _, measures = _simulate(
         emission_model, local_params, plot_mode.requires_multiple_frb, fold_params=fold_params,
         variation_parameter=var, xname=xname, target_snr=target_snr,
         baseline_correct=baseline_correct, diagnostics=True,
     )
-    return var, measures, V_params, snr, exp_vars
+    return var, measures, V_params, snr, current_seed
 
 
 def _process_obs_task(task, plot_mode, target_snr=None, baseline_correct=None,
@@ -291,7 +292,7 @@ def _process_obs_task(task, plot_mode, target_snr=None, baseline_correct=None,
                               requires_multiple_frb, buffer_frac=buffer_frac, n_pol=2)
     segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params_local,
                                 buffer_frac=buffer_frac, skip_rm=True)
-    return var, segments, {}, snr, {}
+    return var, segments, {}, snr, None
 
 
 def _setup_sweep(sweep_spec, logstep, sweep_mode, plot_mode):
@@ -338,36 +339,16 @@ def _setup_sweep(sweep_spec, logstep, sweep_mode, plot_mode):
     return xvals, xname
 
 
-def _collect_results(results, xvals):
-    measures = {v: [] for v in xvals}
-    V_params = {v: {} for v in xvals}
-    snrs = {v: [] for v in xvals}
-    exp_vars = {v: {} for v in xvals}
-    for var, seg_measures, params_dict, snr, exp_var_psi_deg2 in results:
-        measures[var].append(seg_measures)
-        snrs[var].append(snr)
-        for key, value in params_dict.items():
-            if key not in V_params[var]:
-                V_params[var][key] = []
-            V_params[var][key].append(value)
-        for key, value in exp_var_psi_deg2.items():
-            if key not in exp_vars[var]:
-                exp_vars[var][key] = []
-            exp_vars[var][key].append(value)
-    return measures, V_params, snrs, exp_vars
-
-
 def _run_sweep_parallel(xvals, nseed, n_cpus, task_func, desc):
     tasks = list(product(xvals, range(nseed)))
     workers, chunksize = pool_workers_and_chunksize(n_cpus, len(tasks))
     logging.info(f"Process pool settings: workers={workers}, chunksize={chunksize}, tasks={len(tasks)}")
     with ProcessPoolExecutor(max_workers=workers) as executor:
-        results = list(tqdm(
+        return list(tqdm(
             executor.map(task_func, tasks, chunksize=chunksize),
             total=len(tasks),
             desc=desc,
         ))
-    return _collect_results(results, xvals)
 
 
 def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gauss_file, scint_file,
@@ -485,7 +466,7 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
                 frb_dict = load_multiple_data_grouped(data)
             elif len(files) == 1:
                 with open(os.path.join(data, files[0]), 'rb') as f:
-                    frb_dict = pkl.load(f)
+                    frb_dict = normalise_sweep_result(pkl.load(f))
             else:
                 logging.error(f"No .pkl files found in {data}.")
                 sys.exit(1)
@@ -494,7 +475,7 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
             if os.path.isfile(obs_data):
                 logging.info(f"Loading observed data from {obs_data}")
                 with open(obs_data, 'rb') as f:
-                    frb_dict = pkl.load(f)
+                    frb_dict = normalise_sweep_result(pkl.load(f))
                 return frb_dict
             dspec, freq_mhz, time_ms, dspec_params = _load_obs(
                 obs_data, obs_params, gauss_file, sim_file, scint_file, tscrunch, fscrunch
@@ -513,10 +494,11 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
                 gauss_file=gauss_file, sim_file=sim_file, scint_file=scint_file,
                 t_scrunch=tscrunch, f_scrunch=fscrunch,
             )
-            measures, V_params, snrs, exp_vars = _run_sweep_parallel(
+            results = _run_sweep_parallel(
                 xvals, nseed, n_cpus, partial_func,
                 desc="Processing tau sweep on observed data"
             )
+            exp_vars = {}
         else:
             xvals, xname = _setup_sweep(sweep_spec, logstep, sweep_mode, plot_mode)
             xvals, _array_id, _array_count = slurm_chunk_xvals(xvals)
@@ -526,20 +508,21 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
                 baseline_correct=baseline_correct,
                 emission_model=emission_model, fold_params=fold_params,
             )
-            measures, V_params, snrs, exp_vars = _run_sweep_parallel(
+            results = _run_sweep_parallel(
                 xvals, nseed, n_cpus, partial_func,
                 desc=f"Processing sweep of {xname} ({sweep_mode} mode)"
             )
-        frb_dict = {
-            "xname": xname,
-            "xvals": xvals,
-            "measures": measures,
-            "V_params": V_params,
-            "exp_vars": exp_vars,
-            "dspec_params": dspec_params,
-            "plot_mode": plot_mode,
-            "snrs": snrs,
-        }
+            # A folded burst averages nfold draws, which the single-burst model does not describe
+            exp_vars = {} if emission_model == "fold" else {
+                v: expected_pa_variance_at(dspec_params, xname, v) for v in xvals}
+        run_info = make_run_info(
+            emission_model=emission_model, nfold=(fold_params or {}).get("nfold"),
+            target_snr=target_snr, baseline_correct=baseline_correct, sefd=sefd,
+            nseed=nseed, seed=seed, logstep=logstep, obs_data=obs_data,
+            param_overrides=dict(param_overrides or {}), config=master_raw_config,
+        )
+        frb_dict = build_sweep_result(xname, xvals, sweep_mode, results, exp_vars, dspec_params,
+                                      plot_mode.name, run_info)
         if write:
             sweep_idx = _array_id if _array_count > 1 else 0
             fpath = build_sweep_output_path(

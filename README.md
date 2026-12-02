@@ -219,7 +219,7 @@ Analytical:
 | Product | Condition | Format |
 |---------|-----------|--------|
 | FRB pickle | Single-run mode, `--no-write` not set | `.pkl` (frb data + metadata) |
-| Sweep dictionary | Multi-FRB mode, `write = true` in config | `.pkl` (xvals × measures) |
+| Sweep dictionary | Multi-FRB mode, `write = true` in config | `.pkl`: per sweep value, one array per window/quantity (`Vpsi`, `Lfrac`, `Vfrac`, `n_psi`), plus S/N, seeds, microshot variances, expected V(ψ) and run provenance; layout in `fires/utils/sweep_io.py` |
 | Stokes cube | Single-run mode, `--save-dspec` | `.npy` (4 × nfreq × ntime) |
 | Plots | `save_plots = true` in plotparams, or `--plot` | PDF/PNG per plot mode |
 

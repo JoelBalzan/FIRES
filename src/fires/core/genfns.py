@@ -868,6 +868,45 @@ def _expected_pa_variances(A, width, tau, sd_PA, N_tot, mg_width_low, mg_width_h
 	return exp_V_PA_deg2, exp_V_PA_deg2_basic
 
 
+def _swept_params(gdict, sd_dict, sweep_mode, xname, variation_parameter):
+	"""
+	Copies of gdict and sd_dict with the sweep value applied (see _apply_sweep_value). A mean
+	sweep also zeroes the swept parameter's micro standard deviation, so only the mean changes.
+	"""
+	gdict = {
+		k: (dict(v) if isinstance(v, dict) else np.array(v, copy=True))
+		for k, v in gdict.items()
+	}
+	sd_dict = {k: np.array(v, copy=True) for k, v in sd_dict.items()}
+	_apply_sweep_value(gdict, sd_dict, sweep_mode, xname, variation_parameter)
+	if sweep_mode == "mean":
+		sd_dict = _disable_micro_variance_for_swept_base(sd_dict, xname)
+	return gdict, sd_dict
+
+
+def _expected_from_params(gdict, sd_dict, time_ms, time_res_ms, print_result=False):
+	"""{'exp_var_PA', 'exp_var_PA_basic'} (deg^2) for these parameters; None when sd_PA = 0 or N <= 1."""
+	sd_PA = sd_dict['sd_PA']
+	N_tot = int(np.nansum(gdict['N']))
+	if not (np.all(sd_PA > 0) and N_tot > 1):
+		return {'exp_var_PA': None, 'exp_var_PA_basic': None}
+	exp_detailed, exp_basic = _expected_pa_variances(
+		gdict['A'], gdict['width'], gdict['tau'], sd_PA, N_tot, gdict['mg_width_low'], gdict['mg_width_high'],
+		time_ms, time_res_ms, plot_multiple_frb=not print_result)
+	return {'exp_var_PA': exp_detailed, 'exp_var_PA_basic': exp_basic}
+
+
+def expected_pa_variance_at(dspec_params, xname=None, variation_parameter=None):
+	"""
+	Analytic expected PA variance (deg^2) of a psn burst with dspec_params at one sweep value:
+	{'exp_var_PA': detailed model, 'exp_var_PA_basic': basic model}, None where undefined.
+	Deterministic, so a sweep needs it once per value rather than once per realisation.
+	"""
+	gdict, sd_dict = _swept_params(dspec_params.gdict, dspec_params.sd_dict, dspec_params.sweep_mode,
+								   xname, variation_parameter)
+	return _expected_from_params(gdict, sd_dict, dspec_params.time_ms, dspec_params.time_res_ms)
+
+
 def psn_dspec(
 	dspec_params,
 	plot_multiple_frb,
@@ -904,18 +943,8 @@ def psn_dspec(
 
 	seed = _init_seed(seed, plot_multiple_frb)
 
-	gdict = {
-		k: (dict(v) if isinstance(v, dict) else np.array(v, copy=True))
-		for k, v in gdict.items()
-	}
-	sd_dict = {k: np.array(v, copy=True) for k, v in sd_dict.items()}
+	gdict, sd_dict = _swept_params(gdict, sd_dict, sweep_mode, xname, variation_parameter)
 
-	_apply_sweep_value(gdict, sd_dict, sweep_mode, xname, variation_parameter)
-
-	# Disable micro variance if mean sweep so only deterministic change remains
-	if sweep_mode == "mean":
-		sd_dict = _disable_micro_variance_for_swept_base(sd_dict, xname)
-	
 	t0              = gdict['t0']
 	width       	= gdict['width']
 	A               = gdict['A']
@@ -934,7 +963,6 @@ def psn_dspec(
 	mg_width_high   = gdict['mg_width_high']
 
 	sd_tau             = sd_dict['sd_tau']
-	sd_PA              = sd_dict['sd_PA']
 	sd_rm              = sd_dict['sd_RM']
 	amp_sampling        = gdict.get('amp_sampling', {'dist': 'normal'})
 	pa_swing            = gdict.get('pa_swing', {'enable': False})
@@ -1055,16 +1083,11 @@ def psn_dspec(
 
 
 
-	N_tot = int(np.nansum(N))
-	exp_V_PA_deg2 = exp_V_PA_deg2_basic = None
-	if diagnostics and (sd_PA > 0) and (N_tot > 1):
-		exp_V_PA_deg2, exp_V_PA_deg2_basic = _expected_pa_variances(
-			A, width, tau, sd_PA, N_tot, mg_width_low, mg_width_high, time_ms, time_res_ms, plot_multiple_frb)
-
-	# Only the PA variance has an analytic expectation; the other entries are placeholders.
-	exp_vars = {f'exp_var_{k}': None for k in ('t0', 'A', 'width', 'spec_idx', 'tau', 'PA', 'DM', 'RM',
-	                                          'lfrac', 'vfrac', 'dPA', 'band_centre_mhz', 'band_width_mhz')}
-	exp_vars['exp_var_PA'] = [exp_V_PA_deg2, exp_V_PA_deg2_basic]
+	# The analytic PA variance depends only on the parameters, not the draw: single runs print it
+	# here; sweeps compute it once per sweep value (expected_pa_variance_at) instead.
+	exp_vars = {'exp_var_PA': None, 'exp_var_PA_basic': None}
+	if diagnostics and not plot_multiple_frb:
+		exp_vars = _expected_from_params(gdict, sd_dict, time_ms, time_res_ms, print_result=True)
 
 	segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac, skip_rm=True)
 	return dspec, snr, V_params, exp_vars, segments

@@ -16,6 +16,7 @@ import numpy as np
 from fires.utils.config import load_params
 from fires.utils.params import COL_MAP
 from fires.utils.stokes_npz import read_stokes_npz
+from fires.utils.sweep_io import merge_sweep_results
 from fires.utils.utils import dspecParams
 
 # Mean-only column map for loading observed data
@@ -475,60 +476,6 @@ def scrunch_dspec(dspec, freq_mhz, time_ms, dspec_params=None, t_scrunch=1, f_sc
 			time_res_ms=dspec_params.time_res_ms * t_scrunch,
 		)
 	return dspec, freq_mhz, time_ms, dspec_params
-
-
-def merge_sweep_results(results):
-	"""
-	Merge sweep result dicts (as pickled by a sweep run) into one: xvals are united and sorted,
-	and per-xval measures, snrs, V_params and exp_vars lists are concatenated. Non-dict entries
-	are skipped. xname, plot_mode and dspec_params come from the first result.
-	"""
-	xname = None
-	plot_mode = None
-	dspec_params = None
-	all_xvals = []
-	all_measures = {}
-	all_V_params = {}
-	all_exp_vars = {}
-	all_snrs = {}
-	seen_xvals = set()
-
-	for obj in results:
-		if not isinstance(obj, dict):
-			continue
-		if xname is None:
-			xname = obj.get("xname")
-			plot_mode = obj.get("plot_mode")
-			dspec_params = obj.get("dspec_params")
-
-		V_params = obj.get("V_params", {})
-		exp_vars = obj.get("exp_vars", {})
-		for v in obj.get("xvals", []):
-			if v not in seen_xvals:
-				seen_xvals.add(v)
-				all_xvals.append(v)
-			if v not in all_measures:
-				all_measures[v] = []
-				all_snrs[v] = []
-				all_V_params[v] = {key: [] for key in V_params.get(v, {}).keys()}
-				all_exp_vars[v] = {key: [] for key in exp_vars.get(v, {}).keys()}
-			all_measures[v].extend(obj.get("measures", {}).get(v, []))
-			all_snrs[v].extend(obj.get("snrs", {}).get(v, []))
-			for key, arr in V_params.get(v, {}).items():
-				all_V_params[v].setdefault(key, []).extend(arr)
-			for key, arr in exp_vars.get(v, {}).items():
-				all_exp_vars[v].setdefault(key, []).extend(arr)
-
-	return {
-		'xname': xname,
-		'xvals': sorted(all_xvals),
-		'measures': all_measures,
-		'V_params': all_V_params,
-		'exp_vars': all_exp_vars,
-		'dspec_params': dspec_params,
-		'plot_mode': plot_mode,
-		'snrs': all_snrs,
-	}
 
 
 def parse_override_key(override_key):

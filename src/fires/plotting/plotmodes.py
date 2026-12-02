@@ -42,6 +42,7 @@ from fires.plotting.plotfns import (plot_dpa, plot_ilv_pa_ds, plot_lv,
 from fires.utils.loaders import (load_data, load_multiple_data_grouped,
                                  parse_override_key, scrunch_dspec)
 from fires.utils.params import base_param_name, is_measured_key
+from fires.utils.sweep_io import measure_values, normalise_sweep_result
 from fires.utils.utils import normalise_freq_window, normalise_phase_window
 
 logging.basicConfig(level=logging.INFO)
@@ -489,23 +490,17 @@ def _median_percentiles(yvals, x, ndigits=3, atol=1e-12, rtol=1e-9, p_low=16, p_
 	return med_vals, percentile_errs
 
 
-def _segment_values(seg_list, quantity, phase_window, freq_window, keep_nan=False):
+def _segment_values(measures_x, quantity, phase_window, freq_window, keep_nan=False):
 	"""
-	Values of a measured quantity across the realisations (segment dicts) at one sweep step.
+	Values of a measured quantity across the realisations at one sweep step (measures[x] of a
+	sweep dict, see fires.utils.sweep_io).
 
 	By default only finite values are returned. With keep_nan=True every realisation keeps its slot
 	(NaN where undefined), so the list stays aligned with per-realisation weights such as V_params.
 	"""
-	vals = []
-	for seg in seg_list:
-		val = _extract_value_from_segments(seg, quantity, phase_window, freq_window)
-		try:
-			val = float(val)
-		except (TypeError, ValueError):
-			val = np.nan
-		if keep_nan or np.isfinite(val):
-			vals.append(val)
-	return vals
+	phase_key, freq_key = _canonical_window_keys(phase_window, freq_window)
+	vals = measure_values(measures_x, quantity, phase_key, freq_key)
+	return list(vals) if keep_nan else list(vals[np.isfinite(vals)])
 
 
 def _finite_list(values):
@@ -604,7 +599,7 @@ def _weight_dict(xvals, yvals, weight_params, weight_by=None, return_status=Fals
 		
 			# Pairwise robust normalisation: align by index, drop non-finite or zero weights
 			out = []
-			if y_values and weights:
+			if len(y_values) and len(weights):
 				n = min(len(y_values), len(weights))
 				for val, wt in zip(y_values[:n], weights[:n]):
 					if np.isfinite(val) and np.isfinite(wt) and wt != 0:
@@ -1133,99 +1128,54 @@ def _parse_fit_arg(fit_item):
 
 
 def _print_med_snrs(subdict):
-	snrs = subdict.get("snrs", [])
-	# Handle dict or list
-	if isinstance(snrs, dict):
-		snr_values = list(snrs.values())
-	else:
-		snr_values = snrs
-	# Flatten if nested
-	if isinstance(snr_values, list) and snr_values and isinstance(snr_values[0], list):
-		snr_values = [item for sublist in snr_values for item in (sublist if isinstance(sublist, list) else [sublist])]
-	# Remove None and non-finite
-	snr_values = [s for s in snr_values if s is not None and np.isfinite(s)]
-	if not snr_values:
+	"""Log the median S/N at the lowest and highest sweep values."""
+	snrs = subdict.get("snrs", {}) or {}
+	if not snrs:
 		logging.info("No valid S/N values found for this run.")
 		return
-	# Get S/N at lowest and highest xvals
-	if isinstance(snrs, dict):
-		keys_sorted = sorted(snrs.keys())
-		lowest = snrs[keys_sorted[0]]
-		highest = snrs[keys_sorted[-1]]
-	else:
-		lowest = snrs[0]
-		highest = snrs[-1]
+
 	def med(val):
-		if isinstance(val, list):
-			vals = [v for v in val if v is not None and np.isfinite(v)]
-			if not vals:
-				return None
-			return np.nanmedian(vals)
-		return val if val is not None and np.isfinite(val) else None
-	med_low = med(lowest)
-	med_high = med(highest)
+		arr = np.asarray(val, dtype=float).ravel()
+		arr = arr[np.isfinite(arr)]
+		return float(np.median(arr)) if arr.size else None
+
+	keys_sorted = sorted(snrs.keys())
+	if not any(med(snrs[k]) is not None for k in keys_sorted):
+		logging.info("No valid S/N values found for this run.")
+		return
+	med_low = med(snrs[keys_sorted[0]])
+	med_high = med(snrs[keys_sorted[-1]])
 	if med_low is not None or med_high is not None:
 		logging.info(f"Median S/N at:\n lowest x: S/N = {med_low if med_low is not None else 'nan'}, \nhighest x: S/N = {med_high if med_high is not None else 'nan'}\n")
 	else:
 		logging.info("No valid S/N values found for this run.")
-		
+
 
 def _extract_expected_curves(exp_vars, V_params, xvals, param_key='exp_var_PA', weight_y_by=None):
 	"""
-	Extract expected series for each x in xvals from exp_vars.
-	Handles:
-	 - exp_vars[x][param_key] as list over realisations of either scalar or [regular, basic]
-	 - optional normalisation by a variance parameter (e.g., 'meas_var_PA') from V_params
+	Expected series over xvals from exp_vars[x][param_key] (detailed model) and
+	exp_vars[x][param_key + '_basic'] (basic model), optionally divided by the first
+	realisation's weight_y_by (e.g. 'meas_var_PA_i') from V_params.
 
-	Returns:
-	 (exp_primary, exp_secondary) as np.ndarray (second can be None if not present)
+	Returns (exp_primary, exp_secondary) as arrays; the second is None if it has no finite value.
 	"""
-	def first_non_none(seq):
+	def first_value(seq):
 		if isinstance(seq, (list, tuple, np.ndarray)):
-			for v in seq:
-				if v is None:
-					continue
-				return v
-			return None
+			return next((v for v in seq if v is not None), None)
 		return seq
 
-	exp1, exp2 = [], []
-	wts = []
+	def as_float(v):
+		return np.nan if v is None else float(v)
 
-	for xv in xvals:
-		x_dict = exp_vars.get(xv, {})
-		vals = x_dict.get(param_key, None)
-		v = first_non_none(vals)
-
-		if isinstance(v, (list, tuple, np.ndarray)) and len(v) >= 2:
-			e1, e2 = v[0], v[1]
-		else:
-			e1, e2 = v, None
-
-		exp1.append(np.nan if e1 is None else float(e1))
-		exp2.append(np.nan if e2 is None else float(e2))
-
-		# Optional weighting by variance parameter (e.g., 'meas_var_PA')
-		if weight_y_by is not None:
-			wdict = V_params.get(xv, {})
-			wlist = wdict.get(weight_y_by, None)
-			w = first_non_none(wlist)
-			wts.append(np.nan if w is None else float(w))
-
-	exp1 = np.asarray(exp1, dtype=float)
-	exp2 = np.asarray(exp2, dtype=float)
+	exp1 = np.asarray([as_float(exp_vars.get(xv, {}).get(param_key)) for xv in xvals], dtype=float)
+	exp2 = np.asarray([as_float(exp_vars.get(xv, {}).get(f"{param_key}_basic")) for xv in xvals], dtype=float)
 	if weight_y_by is not None:
-		wts = np.asarray(wts, dtype=float)
+		wts = np.asarray([as_float(first_value(V_params.get(xv, {}).get(weight_y_by))) for xv in xvals], dtype=float)
 		with np.errstate(invalid='ignore', divide='ignore'):
 			exp1 = exp1 / wts
-			if np.any(np.isfinite(exp2)):
-				exp2 = exp2 / wts
-			else:
-				exp2 = None
-	else:
-		if not np.any(np.isfinite(exp2)):
-			exp2 = None
-
+			exp2 = exp2 / wts
+	if not np.any(np.isfinite(exp2)):
+		exp2 = None
 	return exp1, exp2
 
 
@@ -2225,9 +2175,8 @@ def _constant_param_lines_from_dir(ax, data_dir, phase_window, freq_window):
 		vpsi_vals = []
 		lfrac_vals = []
 		for xv in subdict['xvals']:
-			segs = measures.get(xv, [])
-			vpsi_vals.append(np.nanmedian([_extract_value_from_segments(seg, 'Vpsi', phase_window, freq_window) for seg in segs]))
-			lfrac_vals.append(np.nanmedian([_extract_value_from_segments(seg, 'Lfrac', phase_window, freq_window) for seg in segs]))
+			vpsi_vals.append(np.nanmedian(_segment_values(measures.get(xv), 'Vpsi', phase_window, freq_window, keep_nan=True)))
+			lfrac_vals.append(np.nanmedian(_segment_values(measures.get(xv), 'Lfrac', phase_window, freq_window, keep_nan=True)))
 		param_data[param_val] = {'vpsi': vpsi_vals, 'lfrac': lfrac_vals}
 	param_symbol = param_map[param_name][0] if param_name in param_map else param_name
 	plot_constant_param_lines(ax, param_data, x_key='vpsi', y_key='lfrac', color='gray', alpha=0.5,
@@ -2461,6 +2410,7 @@ def _plot_analytic(plot_type, frb_dict, fname, out_dir, phase_window, freq_windo
 	"""Shared body of plot_pa_var and plot_lfrac."""
 	spec = _ANALYTIC_PLOTS[plot_type]
 	cfg = _read_analytic_config(plot_config)
+	frb_dict = normalise_sweep_result(frb_dict)  # accepts version-1 sweep dicts as well
 	yname = spec['yname']
 	figsize = cfg.figsize if cfg.figsize is not None else pub_figsize(ncol=get_pub_col())
 
