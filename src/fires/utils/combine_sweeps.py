@@ -20,7 +20,8 @@ import re
 from pathlib import Path
 from typing import List
 
-from fires.utils.loaders import load_multiple_data_grouped, merge_sweep_results
+from fires.utils.loaders import load_multiple_data_grouped
+from fires.utils.sweep_io import merge_sweep_results
 
 
 LOG = logging.getLogger("combine_sweeps")
@@ -95,7 +96,8 @@ def _files_for_group_key(group_key: str, all_files: List[Path]) -> List[Path]:
 
 def _canonical_prefix(name: str) -> str:
     """Strip common trailing fragment tokens: _partNN, _fragNN, _chunkNN, _NN."""
-    return re.sub(r'([_-](?:part|frag|chunk)\d+|[_-]\d+)(?:\.pkl)?$', '', name)
+    stem = name[:-len('.pkl')] if name.endswith('.pkl') else name
+    return re.sub(r'([_-](?:part|frag|chunk)\d+|[_-]\d+)$', '', stem)
 
 
 def _single_output_path(out_path: Path, source_names: List[str], fallback_name: str) -> Path:
@@ -126,7 +128,7 @@ def _load_fragments(file_list: List[Path]):
 def combine_pickle(files: List[Path], out: Path):
     """Combine pickle fragments.
 
-    Files in one directory named like sweep outputs (`..._mode_psn_...pkl`) are grouped by
+    Files in one directory named like sweep outputs (`..._mode_psn[_<overrides>].pkl`) are grouped by
     override parameters with loaders.load_multiple_data_grouped. Otherwise fragments are
     grouped by name with `_partNN`-style suffixes removed. One logical group is written to
     `out` (a file, or a derived name inside a directory); several groups go one file each
@@ -135,7 +137,7 @@ def combine_pickle(files: List[Path], out: Path):
     out_path = Path(out)
 
     same_dir = len({p.parent for p in files}) == 1
-    pattern_ok = all(re.search(r'_mode_psn_.*\.pkl$', p.name) for p in files)
+    pattern_ok = all(re.search(r'_mode_psn(_.+)?\.pkl$', p.name) for p in files)
     if same_dir and pattern_ok:
         try:
             merged = load_multiple_data_grouped(str(files[0].parent))
