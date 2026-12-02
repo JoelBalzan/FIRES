@@ -489,14 +489,28 @@ def _median_percentiles(yvals, x, ndigits=3, atol=1e-12, rtol=1e-9, p_low=16, p_
 	return med_vals, percentile_errs
 
 
-def _segment_values(seg_list, quantity, phase_window, freq_window):
-	"""Finite values of a measured quantity across the realisations (segment dicts) at one sweep step."""
+def _segment_values(seg_list, quantity, phase_window, freq_window, keep_nan=False):
+	"""
+	Values of a measured quantity across the realisations (segment dicts) at one sweep step.
+
+	By default only finite values are returned. With keep_nan=True every realisation keeps its slot
+	(NaN where undefined), so the list stays aligned with per-realisation weights such as V_params.
+	"""
 	vals = []
 	for seg in seg_list:
 		val = _extract_value_from_segments(seg, quantity, phase_window, freq_window)
-		if np.isfinite(val):
+		try:
+			val = float(val)
+		except (TypeError, ValueError):
+			val = np.nan
+		if keep_nan or np.isfinite(val):
 			vals.append(val)
 	return vals
+
+
+def _finite_list(values):
+	"""The finite entries of values, as a list."""
+	return [v for v in values if v is not None and np.isfinite(v)]
 
 
 def _x_percentiles_measured(frb_dict, x_measured: str, p_low=16, p_high=84,
@@ -568,7 +582,7 @@ def _weight_dict(xvals, yvals, weight_params, weight_by=None, return_status=Fals
 		return (vals, applied) if return_status else vals
 
 	def unweighted():
-		return {var: yvals.get(var, []) for var in xvals}
+		return {var: _finite_list(yvals.get(var, [])) for var in xvals}
 
 	normalised_vals = {}
 	applied = False
@@ -597,9 +611,9 @@ def _weight_dict(xvals, yvals, weight_params, weight_by=None, return_status=Fals
 						out.append(val / wt)
 						applied = True
 				# if nothing usable, fall back to unweighted values
-				normalised_vals[var] = out if out else list(y_values)
+				normalised_vals[var] = out if out else _finite_list(y_values)
 			else:
-				normalised_vals[var] = list(y_values) if y_values else []
+				normalised_vals[var] = _finite_list(y_values) if y_values else []
 				
 	elif isinstance(weight_params, (list, tuple)) and len(weight_params) > 0:
 		if isinstance(weight_params[0], dict) and (weight_by in weight_params[0]):
@@ -612,9 +626,9 @@ def _weight_dict(xvals, yvals, weight_params, weight_by=None, return_status=Fals
 				if y_values and weight_value is not None and weight_value != 0 and np.isfinite(weight_value):
 					out = [val / weight_value for val in y_values if np.isfinite(val)]
 					applied = applied or bool(out)
-					normalised_vals[var] = out if out else list(y_values)
+					normalised_vals[var] = out if out else _finite_list(y_values)
 				else:
-					normalised_vals[var] = list(y_values) if y_values else []
+					normalised_vals[var] = _finite_list(y_values) if y_values else []
 		else:
 			logging.warning(f"Weighting parameter '{weight_by}' not found in weight_params. Returning unweighted values.")
 			normalised_vals = unweighted()
@@ -841,14 +855,16 @@ def _is_multi_run_dict(frb_dict):
 def _yvals_from_measures_dict(xvals, measures, plot_type: str, phase_window: str, freq_window: str) -> dict:
 	"""
 	Build yvals dict {xv: [values...]} from a measures dict produced by compute_segments.
-	Does not mutate inputs.
+	Each list has one entry per realisation, NaN where the quantity is undefined; _weight_dict
+	drops the NaNs after pairing values with per-realisation weights. Does not mutate inputs.
 	"""
 	quantity = {'pa_var': 'Vpsi', 'l_frac': 'Lfrac'}.get(plot_type, plot_type)
 	yvals = {}
 	for xv in xvals:
-		vals = _segment_values(measures.get(xv, []), quantity, phase_window, freq_window)
+		# Keep NaN slots so index i is still realisation i when _weight_dict pairs values with weights
+		vals = _segment_values(measures.get(xv, []), quantity, phase_window, freq_window, keep_nan=True)
 		yvals[xv] = vals
-		if not vals:
+		if not _finite_list(vals):
 			logging.debug(f"No valid {quantity} measurements for xval={xv}, phase={phase_window}, freq={freq_window}")
 	
 	return yvals
@@ -1284,8 +1300,7 @@ def _run_x_and_yvals(run_data, weight_x_by, weight_y_by, x_measured, plot_type, 
 	)
 	xvals = run_data["xvals"]
 	yvals = _yvals_from_measures_dict(xvals, run_data["measures"], plot_type, phase_window, freq_window)
-	if weight_y_by is not None:
-		yvals, _ = _weight_dict(xvals, yvals, _weight_source(run_data, weight_y_by), weight_by=weight_y_by, return_status=True)
+	yvals, _ = _weight_dict(xvals, yvals, _weight_source(run_data, weight_y_by), weight_by=weight_y_by, return_status=True)
 	return x_vals, yvals
 
 
