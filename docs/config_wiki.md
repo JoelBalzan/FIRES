@@ -437,6 +437,7 @@ plots use the measured PA variance V(ψ) of each realisation.
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `min_n_psi` | int | `0` | Treat a realisation's V(ψ) as undefined (NaN) when fewer than `min_n_psi` PA samples went into it, before medians and percentiles are taken. NaN values keep their slot, so weights such as `meas_var_PA_i` stay paired with the right realisation. Applies wherever V(ψ) is plotted (y axis, `x_measured = "Vpsi"`, equal-value lines). Sweep files from before n_psi was recorded are not filtered (logged once). `0` disables the cut. |
+| `pa_var_definition` | string | `"circvar"` | Definition of V(ψ) (deg²) with R = \|⟨exp(2iψ)⟩\| over the on-pulse PA samples: `"circvar"` = (1 − R)/4, the circular variance FIRES has always used (scipy `circvar` of 2ψ, divided by 4); `"usual"` = −ln(R)/2, the wrapped-normal variance, which matches σ² for Gaussian PA scatter at any width. Sweep files with stored `R2` use it directly; older files are converted exactly via R = 1 − 4 V(ψ) (π/180)². The observational overlay uses the same definition, so simulated and observed points always agree. |
 
 ---
 

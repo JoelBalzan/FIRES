@@ -31,6 +31,8 @@ from scipy.optimize import curve_fit
 from fires.core.basicfns import (compute_segments, estimate_rm,
                                  on_off_pulse_masks_from_profile,
                                  pa_variance_deg2, process_dspec)
+from fires.core.dspec import (PA_VAR_DEFINITIONS, circvar_to_usual_pa_variance_deg2,
+                              pa_variance_usual_deg2_from_r2)
 from fires.plotting.plot_helper import (build_plot_text_string, colour_map,
                                         colours, draw_plot_text,
                                         get_plot_param, get_pub_col,
@@ -492,14 +494,18 @@ def _median_percentiles(yvals, x, ndigits=3, atol=1e-12, rtol=1e-9, p_low=16, p_
 
 
 # V(psi) settings of the analytic plot being drawn (set from plotparams by _plot_analytic)
-_PA_VAR = SimpleNamespace(min_n_psi=0, warned_no_n_psi=False)
+_PA_VAR = SimpleNamespace(min_n_psi=0, definition="circvar", warned_no_n_psi=False)
 
 
 @contextmanager
-def _pa_var_settings(min_n_psi=0):
+def _pa_var_settings(min_n_psi=0, definition="circvar"):
 	"""Apply the [analytical] V(psi) settings while one analytic plot is drawn."""
+	definition = str(definition or "circvar").strip().lower()
+	if definition not in PA_VAR_DEFINITIONS:
+		raise ValueError(f"pa_var_definition must be one of {PA_VAR_DEFINITIONS}, got {definition!r}")
 	saved = dict(vars(_PA_VAR))
 	_PA_VAR.min_n_psi = int(min_n_psi or 0)
+	_PA_VAR.definition = definition
 	_PA_VAR.warned_no_n_psi = False
 	try:
 		yield
@@ -522,10 +528,31 @@ def _apply_min_n_psi(vals, measures_x, phase_key, freq_key):
 	return vals
 
 
+def _pa_var_value(vpsi):
+	"""A V(psi) computed as pa_variance_deg2 ((1 - R)/4), in the plot's pa_var_definition."""
+	if _PA_VAR.definition == "usual":
+		return circvar_to_usual_pa_variance_deg2(vpsi)
+	return vpsi
+
+
+def _vpsi_in_definition(vals, measures_x, phase_key, freq_key):
+	"""Per-realisation V(psi) in the plot's definition: -ln(R2)/2 from stored R2 (else converted from Vpsi)."""
+	if _PA_VAR.definition != "usual":
+		return vals
+	r2 = measure_values(measures_x, "R2", phase_key, freq_key)
+	out = circvar_to_usual_pa_variance_deg2(vals) if vals.size else vals
+	if r2.size == vals.size and vals.size:
+		have = np.isfinite(r2)
+		out = np.where(have, pa_variance_usual_deg2_from_r2(r2), out)
+		out[~np.isfinite(vals)] = np.nan  # keep min_n_psi drops and undefined values
+	return out
+
+
 def _segment_values(measures_x, quantity, phase_window, freq_window, keep_nan=False):
 	"""
 	Values of a measured quantity across the realisations at one sweep step (measures[x] of a
-	sweep dict, see fires.utils.sweep_io). V(psi) values follow the [analytical] min_n_psi setting.
+	sweep dict, see fires.utils.sweep_io). V(psi) values follow the [analytical] min_n_psi and
+	pa_var_definition settings.
 
 	By default only finite values are returned. With keep_nan=True every realisation keeps its slot
 	(NaN where undefined), so the list stays aligned with per-realisation weights such as V_params.
@@ -534,6 +561,7 @@ def _segment_values(measures_x, quantity, phase_window, freq_window, keep_nan=Fa
 	vals = measure_values(measures_x, quantity, phase_key, freq_key)
 	if quantity == "Vpsi":
 		vals = _apply_min_n_psi(vals, measures_x, phase_key, freq_key)
+		vals = _vpsi_in_definition(vals, measures_x, phase_key, freq_key)
 	return list(vals) if keep_nan else list(vals[np.isfinite(vals)])
 
 
@@ -2430,6 +2458,7 @@ def _read_analytic_config(plot_config):
 		legend=general('legend', True),
 		legend_loc=general('legend_loc', 'best'),
 		min_n_psi=int(analytical('min_n_psi', 0) or 0),
+		pa_var_definition=analytical('pa_var_definition', 'circvar'),
 	)
 
 
@@ -2444,7 +2473,7 @@ def _plot_analytic(plot_type, frb_dict, fname, out_dir, phase_window, freq_windo
 				   obs_data, obs_params, compare_windows, buffer_frac, plot_config):
 	"""Shared body of plot_pa_var and plot_lfrac."""
 	cfg = _read_analytic_config(plot_config)
-	with _pa_var_settings(cfg.min_n_psi):
+	with _pa_var_settings(cfg.min_n_psi, cfg.pa_var_definition):
 		_draw_analytic(plot_type, cfg, normalise_sweep_result(frb_dict), fname, out_dir, phase_window,
 					   freq_window, gauss_file, sim_file, obs_data, obs_params, compare_windows, buffer_frac,
 					   plot_config)
@@ -2663,6 +2692,7 @@ def _process_observational_data(obs_data_path, obs_params_path, gauss_file, sim_
 	segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=buffer_frac, skip_rm=True)
 
 	measured = {q: _extract_value_from_segments(segments, q, phase_window, freq_window) for q in ('Lfrac', 'Vfrac', 'Vpsi')}
+	measured['Vpsi'] = _pa_var_value(measured['Vpsi'])  # same V(psi) definition as the simulations
 	logging.info(
 		f"Observational window [{normalise_freq_window(freq_window, 'dspec')}, "
 		f"{normalise_phase_window(phase_window, 'dspec')}]: "
@@ -2679,9 +2709,9 @@ def _process_observational_data(obs_data_path, obs_params_path, gauss_file, sim_
 		valid_mask = np.isfinite(phits) & np.isfinite(ephits)
 		valid_phits = phits[valid_mask]
 		valid_ephits = ephits[valid_mask]
-		pa_var_deg2 = pa_variance_deg2(valid_phits) if valid_phits.size > 0 else np.nan
+		pa_var_deg2 = _pa_var_value(pa_variance_deg2(valid_phits)) if valid_phits.size > 0 else np.nan
 		x_value = np.sqrt(pa_var_deg2) if np.isfinite(pa_var_deg2) else np.nan
-		x_err = pa_variance_deg2(valid_ephits) if valid_ephits.size > 0 else 0.0
+		x_err = _pa_var_value(pa_variance_deg2(valid_ephits)) if valid_ephits.size > 0 else 0.0
 
 	# Y-axis value from segments
 	y_quantity = {'pa_var': 'Vpsi', 'l_frac': 'Lfrac'}.get(plot_mode.name)
@@ -2717,7 +2747,7 @@ def _process_observational_data(obs_data_path, obs_params_path, gauss_file, sim_
 	def pa_var_error():
 		ephits = ts_data_win.ephits[phase_slc]
 		valid_e = np.isfinite(ephits)
-		return pa_variance_deg2(ephits[valid_e]) if np.any(valid_e) else 0.0
+		return _pa_var_value(pa_variance_deg2(ephits[valid_e])) if np.any(valid_e) else 0.0
 
 	def lfrac_error():
 		return _integrated_lfrac_with_error(I_profile, L_profile, on_mask_windowed, off_mask)[1]

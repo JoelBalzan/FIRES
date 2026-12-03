@@ -227,6 +227,30 @@ def pa_resultant_length(phits):
 	return float(np.abs(np.mean(np.exp(2j * phits[valid]))))
 
 
+PA_VAR_DEFINITIONS = ("circvar", "usual")
+
+
+def pa_variance_usual_deg2_from_r2(r2):
+	"""
+	Wrapped-normal ("usual") PA variance -ln(R2)/2 in deg^2 from the mean resultant length
+	R2 = |<exp(2i psi)>|. NaN where R2 is not in (0, 1].
+	"""
+	r2 = np.asarray(r2, dtype=float)
+	with np.errstate(divide='ignore', invalid='ignore'):
+		out = -0.5 * (180 / np.pi) ** 2 * np.log(r2)
+	out = np.where(np.isfinite(r2) & (r2 > 0), out, np.nan)
+	return out if out.ndim else float(out)
+
+
+def circvar_to_usual_pa_variance_deg2(vpsi):
+	"""
+	Exact conversion of pa_variance_deg2's value, (1 - R2)/4 in deg^2, to -ln(R2)/2 in deg^2
+	(R2 = 1 - 4 Vpsi (pi/180)^2).
+	"""
+	vpsi = np.asarray(vpsi, dtype=float)
+	return pa_variance_usual_deg2_from_r2(1.0 - 4.0 * vpsi * (np.pi / 180) ** 2)
+
+
 def format_global_stats(global_stats):
 	win = global_stats.get("window", {})
 	lines = []
