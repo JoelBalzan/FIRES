@@ -81,8 +81,10 @@ tau_cms = tau_ref * (freq_mhz / ref_freq_mhz) ** index
 
 The screen type changes the kernel:
 - `"thin"`: exponential kernel
-- `"thick"`: different functional form implemented in `_build_irf_fft()`
-- `"uniform"`: another screen model variant
+- `"thick"`: slab of scattering material at one end of the path, Williamson (1972) eq. 12: `h(t) = (4/(pi tau)) sum_{n odd} (-1)^((n-1)/2) n exp(-n^2 t/tau)`. Slow rise, peak at 0.41 tau, mean delay (pi^2/8) tau.
+- `"uniform"`: scattering material filling the whole path, Williamson (1972) eq. 21: `h(t) = (2/tau) sum_{n>=1} (-1)^(n+1) n^2 exp(-n^2 t/tau)`. Peak at 0.91 tau, mean delay (pi^2/6) tau.
+
+For every screen `tau` is the decay time of the exponential tail. The thick and uniform series are evaluated with their equivalent small-delay forms for `t < 0.6 tau` (`_williamson_kernel` in dspec.py). Kernels are truncated at 5 tau (losing 0.7, 0.9 and 1.3 per cent of the weight for thin, thick and uniform) and normalised to unit sum.
 
 ---
 

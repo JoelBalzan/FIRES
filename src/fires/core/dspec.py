@@ -358,6 +358,56 @@ def _build_irf_fft(tau_pos, time_res_ms, nt, pad_factor, screen="thin"):
 	return np.fft.rfft(irf_padded, n=L, axis=1), max_pad, L
 
 
+def _williamson_kernel(t, tau, screen, n_terms=40, x_switch=0.6):
+	"""
+	Pulse-broadening functions of Williamson (1972, MNRAS 157, 55) for a thick scattering slab
+	at one end of the path ("thick", his eq. 12) and a medium filling the whole path ("uniform",
+	eq. 21), with tau the exponential decay time of the tail (as for the thin screen). Each has
+	two equivalent theta-function series: a large-delay series that converges fast for t > tau
+	and a small-delay series that converges fast for t < tau; the switch is at t = x_switch tau.
+
+	  thick:   (4/(pi tau)) sum_{n odd} (-1)^((n-1)/2) n exp(-n^2 t/tau)
+	         = sqrt(pi tau/(4 t^3)) sum_{n odd} (-1)^((n-1)/2) n exp(-n^2 pi^2 tau/(16 t))
+	  uniform: (2/tau) sum_{n>=1} (-1)^(n+1) n^2 exp(-n^2 t/tau)
+	         = sqrt(pi tau/t^3) sum_{n odd} (n^2 pi^2 tau/(2 t) - 1) exp(-n^2 pi^2 tau/(4 t))
+
+	(The small-delay prefactor of the uniform case is sqrt(pi tau/t^3); Williamson prints
+	sqrt(pi tau/(2 t^3)), which does not match his large-delay series or integrate to one.)
+	Both integrate to one; their mean delays are (pi^2/8) tau and (pi^2/6) tau.
+	"""
+	t = np.asarray(t, dtype=float)
+	tau = np.asarray(tau, dtype=float)
+	t, tau = np.broadcast_arrays(t, tau)
+	x = t / tau
+	out = np.zeros(x.shape, dtype=float)
+	big = x >= x_switch
+	sml = ~big
+	if screen == "thick":
+		n = np.arange(1, 2 * n_terms, 2, dtype=float)
+		sgn = np.where(((n - 1) // 2) % 2 == 0, 1.0, -1.0)
+		if np.any(big):
+			xb = x[big][..., None]
+			out[big] = (4.0 / (np.pi * tau[big])) * np.sum(sgn * n * np.exp(-n ** 2 * xb), axis=-1)
+		if np.any(sml):
+			xs = x[sml][..., None]
+			out[sml] = (np.sqrt(np.pi / (4.0 * x[sml] ** 3)) / tau[sml]
+						* np.sum(sgn * n * np.exp(-n ** 2 * np.pi ** 2 / (16.0 * xs)), axis=-1))
+	elif screen == "uniform":
+		if np.any(big):
+			n = np.arange(1, n_terms + 1, dtype=float)
+			sgn = np.where(n % 2 == 1, 1.0, -1.0)
+			xb = x[big][..., None]
+			out[big] = (2.0 / tau[big]) * np.sum(sgn * n ** 2 * np.exp(-n ** 2 * xb), axis=-1)
+		if np.any(sml):
+			n = np.arange(1, 2 * n_terms, 2, dtype=float)
+			xs = x[sml][..., None]
+			out[sml] = (np.sqrt(np.pi / x[sml] ** 3) / tau[sml]
+						* np.sum((n ** 2 * np.pi ** 2 / (2.0 * xs) - 1.0) * np.exp(-n ** 2 * np.pi ** 2 / (4.0 * xs)), axis=-1))
+	else:
+		raise ValueError(f"_williamson_kernel: unknown screen '{screen}'")
+	return np.maximum(out, 0.0)
+
+
 def _build_irf(tau_pos, time_res_ms, nt, pad_factor, screen="thin"):
 	"""Normalised time-domain kernel (nch, max_pad+1), its delays t_ms, max_pad and L."""
 	n_pad_arr = np.ceil(pad_factor * tau_pos / float(time_res_ms)).astype(int)
@@ -373,15 +423,8 @@ def _build_irf(tau_pos, time_res_ms, nt, pad_factor, screen="thin"):
 
 	if screen == "thin":
 		irf = np.exp(-t / tau)
-
-	elif screen == "thick":
-		# sqrt(pi * tau_s / (4 * t^3)) * exp(-pi^2 * tau_s / (16 * t))
-		irf = np.sqrt(np.pi * tau / (4.0 * t**3)) * np.exp(-(np.pi**2 * tau) / (16.0 * t))
-
-	elif screen == "uniform":
-		# sqrt(pi^5 * tau_s^3 / (8 * t^5)) * exp(-pi^2 * tau_s / (4 * t))
-		irf = np.sqrt(np.pi**5 * tau**3 / (8.0 * t**5)) * np.exp(-(np.pi**2 * tau) / (4.0 * t))
-
+	elif screen in ("thick", "uniform"):
+		irf = _williamson_kernel(t, tau, screen)
 	else:
 		raise ValueError(f"Unknown screen type '{screen}'. Choose 'thin', 'thick', or 'uniform'.")
 

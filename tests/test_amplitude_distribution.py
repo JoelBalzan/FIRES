@@ -89,3 +89,17 @@ def test_components_use_their_own_scatter_and_amplitudes():
     assert abs(np.std(s0['PA_i']) - 1.0) < 0.1 and abs(np.std(s1['PA_i']) - 30.0) < 2.0
     assert s0['A_i'].min() >= 1.0 and s0['A_i'].max() <= 2.0
     assert s1['A_i'].min() >= 10.0 and s1['A_i'].max() <= 11.0
+
+
+@pytest.mark.parametrize("screen,mean", [("thick", np.pi ** 2 / 8), ("uniform", np.pi ** 2 / 6)])
+def test_williamson_kernels(screen, mean):
+    from fires.core.dspec import _williamson_kernel
+    t = np.linspace(1e-4, 40.0, 400001)
+    h = _williamson_kernel(t, 1.0, screen)
+    dt = t[1] - t[0]
+    assert abs(h.sum() * dt - 1.0) < 1e-3
+    assert abs((t * h).sum() * dt - mean) < 2e-3
+    # the two series agree where they switch
+    lo = _williamson_kernel(np.array([0.59999]), 1.0, screen)
+    hi = _williamson_kernel(np.array([0.60001]), 1.0, screen)
+    assert abs(lo - hi) / hi < 1e-3
