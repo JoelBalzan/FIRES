@@ -1,7 +1,6 @@
 import functools
 import logging
 import os
-import pickle as pkl
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, is_dataclass
@@ -24,7 +23,7 @@ from fires.utils.params import (COL_MAP, GDICT_KEYS, ComponentParams,
                                  StdDevParams, SweepSpec,
                                  canonical_emission_key)
 from fires.utils.slurm import (pool_workers_and_chunksize, slurm_chunk_xvals)
-from fires.utils.sweep_io import build_sweep_result, make_run_info, normalise_sweep_result
+from fires.utils.sweep_io import SWEEP_FILE_SUFFIXES, build_sweep_result, load_sweep, make_run_info
 from fires.utils.utils import dspecParams, simulated_frb
 
 logging.basicConfig(level=logging.INFO)
@@ -461,22 +460,19 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
         if save_dspec:
             logging.warning("Stokes dspec saving is only supported for single FRB runs. Ignoring --save-dspec.")
         if data is not None:
-            files = [f for f in os.listdir(data) if f.endswith('.pkl')]
+            files = [f for f in os.listdir(data) if f.endswith(SWEEP_FILE_SUFFIXES)]
             if len(files) > 1:
                 frb_dict = load_multiple_data_grouped(data)
             elif len(files) == 1:
-                with open(os.path.join(data, files[0]), 'rb') as f:
-                    frb_dict = normalise_sweep_result(pkl.load(f))
+                frb_dict = load_sweep(os.path.join(data, files[0]))
             else:
-                logging.error(f"No .pkl files found in {data}.")
+                logging.error(f"No sweep files (.npz or .pkl) found in {data}.")
                 sys.exit(1)
             return frb_dict
         if obs_data is not None:
             if os.path.isfile(obs_data):
                 logging.info(f"Loading observed data from {obs_data}")
-                with open(obs_data, 'rb') as f:
-                    frb_dict = normalise_sweep_result(pkl.load(f))
-                return frb_dict
+                return load_sweep(obs_data)
             dspec, freq_mhz, time_ms, dspec_params = _load_obs(
                 obs_data, obs_params, gauss_file, sim_file, scint_file, tscrunch, fscrunch
             )

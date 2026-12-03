@@ -378,7 +378,9 @@ Parameter sweep system for producing analytic plots (PA variance vs. swept param
 6. `fires.utils.sweep_io.build_sweep_result()` stores them as one array per window and quantity at each sweep value
    (`measures[x]["freq"]["all"]["Vpsi"]`, `snrs[x]`, `seeds[x]`, `V_params[x]["meas_var_PA_i"]`, `exp_vars[x]`),
    with a `run_info` provenance block (FIRES version, git commit, emission model, target S/N, overrides, config).
-   The full layout is in the docstring of `fires/utils/sweep_io.py`; older sweep pickles are converted on load.
+7. With writing enabled the result is saved as a pickle-free `.npz` (fires-sweep format 3; arrays stacked over
+   sweep values and padded to the largest realisation count). `load_sweep()` reads it, and older `.pkl` sweeps,
+   back into the in-memory dict. The full layout is in the docstring of `fires/utils/sweep_io.py`.
 
 ---
 

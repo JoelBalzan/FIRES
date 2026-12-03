@@ -7,7 +7,6 @@ import glob
 import logging
 import math
 import os
-import pickle as pkl
 import re
 from collections import OrderedDict, defaultdict
 
@@ -16,7 +15,7 @@ import numpy as np
 from fires.utils.config import load_params
 from fires.utils.params import COL_MAP
 from fires.utils.stokes_npz import read_stokes_npz
-from fires.utils.sweep_io import merge_sweep_results
+from fires.utils.sweep_io import SWEEP_FILE_SUFFIXES, load_sweep, merge_sweep_results
 from fires.utils.utils import dspecParams
 
 # Mean-only column map for loading observed data
@@ -511,7 +510,7 @@ def _extract_override_key(fname):
 	Canonical override key "param=val+param=val" (sorted by param name) from a sweep pickle's
 	file name suffix (after "_mode_psn_"). Empty string for the baseline (no overrides).
 	"""
-	m = re.search(r'_mode_psn_(.+?)\.pkl$', fname)
+	m = re.search(r'_mode_psn_(.+?)\.(?:pkl|npz)$', fname)
 	if not m:
 		return ""
 	toks = []
@@ -520,6 +519,24 @@ def _extract_override_key(fname):
 		toks.append((f"sd.{p}" if sd_prefix else p, _normalise_override_value(v)))
 	toks.sort(key=lambda x: x[0])
 	return "+".join(f"{p}={v}" for p, v in toks)
+
+
+def _override_key_from_dict(overrides):
+	"""The same canonical key as _extract_override_key, from a run_info param_overrides dict."""
+	toks = []
+	for k, v in overrides.items():
+		name = f"sd.{k[3:].replace('_', '')}" if k.startswith("sd_") else k
+		toks.append((name, _normalise_override_value(v)))
+	toks.sort(key=lambda x: x[0])
+	return "+".join(f"{p}={v}" for p, v in toks)
+
+
+def _sweep_override_key(fname, result):
+	"""Group key of a loaded sweep: from its run_info param_overrides, else from the file name."""
+	overrides = (result.get("run_info") or {}).get("param_overrides") if isinstance(result, dict) else None
+	if isinstance(overrides, dict):
+		return _override_key_from_dict(overrides)
+	return _extract_override_key(fname)
 
 
 def _series_sort_key(key_dict):
@@ -537,12 +554,16 @@ def load_multiple_data_grouped(data):
 	"""
 	logging.info(f"Loading grouped data from {data}")
 
-	file_names = [f for f in os.listdir(data) if f.endswith(".pkl")]
-	logging.info(f"Found {len(file_names)} .pkl files")
+	file_names = sorted(f for f in os.listdir(data) if f.endswith(SWEEP_FILE_SUFFIXES))
+	logging.info(f"Found {len(file_names)} sweep files (.npz/.pkl)")
 
 	groups = defaultdict(list)
 	for fname in file_names:
-		groups[_extract_override_key(fname)].append(fname)
+		result = load_sweep(os.path.join(data, fname))
+		if not isinstance(result, dict):
+			logging.warning(f"Skipping {fname}: unexpected structure")
+			continue
+		groups[_sweep_override_key(fname, result)].append(result)
 
 	sorted_keys = sorted(groups.keys(), key=lambda k: _series_sort_key(parse_override_key(k)))
 
@@ -550,17 +571,9 @@ def load_multiple_data_grouped(data):
 	for k in sorted_keys:
 		logging.info(f"  {k if k else 'baseline'}: {len(groups[k])} files")
 
-	def load_group(file_list):
-		for fname in file_list:
-			with open(os.path.join(data, fname), "rb") as f:
-				obj = pkl.load(f)
-			if not isinstance(obj, dict):
-				logging.warning(f"Skipping {fname}: unexpected structure")
-			yield obj
-
 	all_results = OrderedDict()
 	for override_key in sorted_keys:
-		all_results[override_key if override_key else "baseline"] = merge_sweep_results(load_group(groups[override_key]))
+		all_results[override_key if override_key else "baseline"] = merge_sweep_results(groups[override_key])
 
 	if len(all_results) == 1:
 		k = next(iter(all_results))

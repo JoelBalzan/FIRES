@@ -5,6 +5,7 @@ import pickle as pkl
 import numpy as np
 
 from fires.utils.stokes_npz import write_stokes_npz
+from fires.utils.sweep_io import write_sweep_npz
 
 
 def write_stokes_cube(dspec, freq_mhz, time_ms, out_dir, frb_id, params=None, **meta):
@@ -51,13 +52,13 @@ def build_sweep_output_path(out_dir, frb_id, mode, xvals, nseed, plot_mode, xnam
         parts.extend(mean_override_parts)
     if sd_override_parts:
         parts.extend(sd_override_parts)
-    fname = "_".join(parts) + ".pkl"
+    fname = "_".join(parts) + ".npz"
     return os.path.join(out_dir, fname)
 
 
 def write_frb_dict(frb_dict, fpath):
-    with open(fpath, "wb") as f:
-        pkl.dump(frb_dict, f)
+    """Write a sweep result as a fires-sweep .npz (see fires.utils.sweep_io)."""
+    write_sweep_npz(frb_dict, fpath)
     logging.info(f"Saved results to {fpath}")
 
 

@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
-"""Combine sweep output fragments and optionally remove the parts.
+"""Combine sweep output fragments (.npz, or .pkl from older FIRES versions) into .npz files.
 
 Usage examples:
-  python bash/combine_sweeps.py --dir results/sweep_run --pattern "**/*part*.pkl" -o combined.pkl
-  python bash/combine_sweeps.py --glob "results/sweep_run/*.pkl" --out combined.pkl --keep
+  python -m fires.utils.combine_sweeps --dir results/sweep_run --pattern "**/*part*.npz" -o combined.npz
+  python -m fires.utils.combine_sweeps --glob "results/sweep_run/*.npz" --out combined.npz --keep
 
-The script tries to infer file type from extensions and will:
-- for pickles, extend lists or concatenate array-like dict values
+Fragments are read with fires.utils.sweep_io.load_sweep, merged per x (realisations
+concatenated), and written in the fires-sweep .npz format.
 
-After successful combine the source files are removed unless `--keep` is passed.
+After a successful combine the .npz sources are removed unless `--keep` is passed. If any
+source is a .pkl, all sources are kept unless `--delete` is passed, so older data is never
+removed by default.
 """
 from __future__ import annotations
 
 import argparse
 import glob
 import logging
-import pickle
 import re
 from pathlib import Path
 from typing import List
 
 from fires.utils.loaders import load_multiple_data_grouped
-from fires.utils.sweep_io import merge_sweep_results
+from fires.utils.sweep_io import SWEEP_FILE_SUFFIXES, load_sweep, merge_sweep_results, write_sweep_npz
 
 
 LOG = logging.getLogger("combine_sweeps")
@@ -51,7 +52,7 @@ def derive_name_from_files(file_list_names: List[str]) -> str | None:
                 ends.append(float(m.group(2)))
             except Exception:
                 continue
-        m2 = re.search(r'_mode_psn_(.+)\.pkl$', nm)
+        m2 = re.search(r'_mode_psn_(.+)\.(?:pkl|npz)$', nm)
         if m2:
             sfx = m2.group(1)
             if mode_suffix is None:
@@ -77,9 +78,9 @@ def derive_name_from_files(file_list_names: List[str]) -> str | None:
         i = s.rfind('xvals_')
         core = s[:i+len('xvals_')] if i != -1 else s
     if mode_suffix:
-        name = f"combined_{core}{start:.2f}-{end:.2f}_mode_psn_{mode_suffix}.pkl"
+        name = f"combined_{core}{start:.2f}-{end:.2f}_mode_psn_{mode_suffix}.npz"
     else:
-        name = f"combined_{core}{start:.2f}-{end:.2f}_mode_psn.pkl"
+        name = f"combined_{core}{start:.2f}-{end:.2f}_mode_psn.npz"
     name = name.replace('__', '_')
     return name
 
@@ -96,7 +97,7 @@ def _files_for_group_key(group_key: str, all_files: List[Path]) -> List[Path]:
 
 def _canonical_prefix(name: str) -> str:
     """Strip common trailing fragment tokens: _partNN, _fragNN, _chunkNN, _NN."""
-    stem = name[:-len('.pkl')] if name.endswith('.pkl') else name
+    stem = name[:-4] if name.endswith(SWEEP_FILE_SUFFIXES) else name
     return re.sub(r'([_-](?:part|frag|chunk)\d+|[_-]\d+)$', '', stem)
 
 
@@ -110,23 +111,23 @@ def _single_output_path(out_path: Path, source_names: List[str], fallback_name: 
 
 
 def _dump(obj, fname: Path) -> Path:
-    with fname.open('wb') as fh:
-        pickle.dump(obj, fh)
+    """Write a merged sweep as .npz (the extension of fname is replaced)."""
+    fname = fname.with_suffix('.npz')
+    write_sweep_npz(obj, str(fname))
     return fname
 
 
 def _load_fragments(file_list: List[Path]):
-    """Unpickle fragment files in name order, skipping any that fail to load."""
+    """Load fragment files in name order, skipping any that fail to load."""
     for f in sorted(file_list):
-        with f.open('rb') as fh:
-            try:
-                yield pickle.load(fh)
-            except Exception:
-                continue
+        try:
+            yield load_sweep(str(f))
+        except Exception as e:
+            LOG.warning("skipping %s: %s", f, e)
 
 
 def combine_pickle(files: List[Path], out: Path):
-    """Combine pickle fragments.
+    """Combine sweep fragments (.npz or old .pkl).
 
     Files in one directory named like sweep outputs (`..._mode_psn[_<overrides>].pkl`) are grouped by
     override parameters with loaders.load_multiple_data_grouped. Otherwise fragments are
@@ -137,19 +138,19 @@ def combine_pickle(files: List[Path], out: Path):
     out_path = Path(out)
 
     same_dir = len({p.parent for p in files}) == 1
-    pattern_ok = all(re.search(r'_mode_psn(_.+)?\.pkl$', p.name) for p in files)
+    pattern_ok = all(re.search(r'_mode_psn(_.+)?\.(?:pkl|npz)$', p.name) for p in files)
     if same_dir and pattern_ok:
         try:
             merged = load_multiple_data_grouped(str(files[0].parent))
             if isinstance(merged, dict) and 'xvals' in merged:
-                return [_dump(merged, _single_output_path(out_path, [p.name for p in files], "combined.pkl"))]
+                return [_dump(merged, _single_output_path(out_path, [p.name for p in files], "combined.npz"))]
             out_path.mkdir(parents=True, exist_ok=True)
             written = []
             for key, val in merged.items():
                 token = key.replace('=', '') if key else 'baseline'
                 group_paths = _files_for_group_key(token, files)
                 derived = derive_name_from_files([p.name for p in group_paths]) if group_paths else None
-                written.append(_dump(val, out_path / (derived or f"{token}.pkl")))
+                written.append(_dump(val, out_path / (derived or f"{token}.npz")))
             return written
         except Exception as e:
             LOG.warning("load_multiple_data_grouped failed, falling back: %s", e)
@@ -165,10 +166,10 @@ def combine_pickle(files: List[Path], out: Path):
     if len(groups) == 1:
         pref, flist = next(iter(groups.items()))
         merged = merge_sweep_results(_load_fragments(flist))
-        return [_dump(merged, _single_output_path(out_path, [p.name for p in flist], f"{pref}.pkl"))]
+        return [_dump(merged, _single_output_path(out_path, [p.name for p in flist], f"{pref}.npz"))]
 
     out_path.mkdir(parents=True, exist_ok=True)
-    return [_dump(merge_sweep_results(_load_fragments(flist)), out_path / f"{pref}.pkl")
+    return [_dump(merge_sweep_results(_load_fragments(flist)), out_path / f"{pref}.npz")
             for pref, flist in groups.items()]
 
 
@@ -183,17 +184,19 @@ def delete_files(files: List[Path]):
 def main():
     p = argparse.ArgumentParser(description="Combine sweep output fragments")
     p.add_argument("--dir", help="base dir to search (used with --pattern)")
-    p.add_argument("--pattern", default="*.pkl", help="glob pattern (when used with --dir)")
+    p.add_argument("--pattern", default="*", help="glob pattern (when used with --dir); .npz and .pkl files are used")
     p.add_argument("--glob", help="full glob for files (eg 'results/run/**/*.npz')")
     p.add_argument("--out", "-o", default=None, help="output file or directory (defaults to the input files' directory)")
     p.add_argument("--keep", action="store_true", help="keep source fragment files")
+    p.add_argument("--delete", action="store_true",
+                   help="delete the sources even if some are .pkl (by default .pkl sources are always kept)")
     p.add_argument("--verbose", "-v", action="store_true")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
 
     files = find_files_from_args(args)
-    files = [Path(f) for f in files if Path(f).is_file()]
+    files = [Path(f) for f in files if Path(f).is_file() and Path(f).suffix in SWEEP_FILE_SUFFIXES]
     if not files:
         LOG.error("no files matched")
         raise SystemExit(2)
@@ -211,7 +214,13 @@ def main():
     written = combine_pickle(files, out)
 
     LOG.info("wrote %s", written)
-    if not args.keep:
+    keep = args.keep or (any(p.suffix == ".pkl" for p in files) and not args.delete)
+    if keep and not args.keep:
+        LOG.info("keeping the sources: some are .pkl (pass --delete to remove them)")
+    if keep and any(w.parent.resolve() in {p.parent.resolve() for p in files} for w in written):
+        LOG.warning("the combined file is next to its kept sources; loading that directory would count "
+                    "those realisations twice, so move one or the other")
+    if not keep:
         # Do not delete files that were just written by the combine step
         written_set = {p.resolve() for p in written}
         to_delete = [p for p in files if p.resolve() not in written_set]

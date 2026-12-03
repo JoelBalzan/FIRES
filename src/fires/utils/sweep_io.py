@@ -1,51 +1,67 @@
 """
-Sweep result format (what a parameter sweep records, and how it is read back).
+Sweep results: what a parameter sweep records, how it is stored on disk, and how it is read back.
 
-A sweep run returns, and with writing enabled pickles, one dict per run::
+On disk (fires-sweep format_version 3) a sweep is one ``.npz`` written with
+np.savez_compressed. It opens with ``np.load(path, allow_pickle=False)`` and needs no FIRES
+import. Arrays are stacked over the nx sweep values and padded to the largest realisation
+count nr; rows at or past ``n_real[i]`` are padding (NaN, or -1 for integers)::
 
-    format          "fires-sweep"
-    format_version  2
-    xname           swept parameter name (e.g. "PA"; "sd" sweeps keep the base name)
-    sweep_mode      "mean" | "sd"
-    xvals           sweep values, ascending
-    measures        {x: {"phase": {"first"|"last"|"total": {q: array}},
-                         "freq":  {"1q".."4q"|"all":      {q: array}},
-                         "onpulse_bins": int array (n, 2)}}
-                    with q in "Vpsi" (PA variance, deg^2), "Lfrac", "Vfrac" and "n_psi"
-                    (number of PA samples behind Vpsi). Every array has one entry per
-                    realisation, NaN where the quantity is undefined, so entry i of every
-                    array (and of V_params, snrs, seeds) is realisation i.
-    V_params        {x: {"meas_var_<param>_i": array (n,)}}   sample variance of the drawn
-                    microshot parameters, per realisation
-    exp_vars        {x: {"exp_var_PA": float, "exp_var_PA_basic": float}}   analytic expected
-                    PA variance (detailed and basic models); depends only on x, so stored once
-    snrs            {x: array (n,)}        measured S/N (NaN when no noise was added)
-    seeds           {x: int array (n,)}    RNG seed of each realisation (-1 when unseeded)
-    dspec_params    fires.utils.utils.dspecParams of the run (grid, gdict, sd_dict, ...)
-    plot_mode       name of the plot mode the run was made for
-    run_info        {"fires_version", "git_commit", "created_utc", "emission_model", "nfold",
-                     "target_snr", "baseline_correct", "sefd", "nseed", "seed", "logstep",
-                     "param_overrides", "config"}
+    format, format_version      "fires-sweep", 3
+    xname, sweep_mode, plot_mode swept parameter, "mean" | "sd", plot-mode name
+    xvals (nx,), n_real (nx,)   sweep values and realisations per value
+    windows (nw,)               "first", "last", "1q", "2q", "3q", "4q", "all"
+                                (phase "total" is not stored; readers fill it from freq "all")
+    quantities (nq,)            "Vpsi" (PA variance, deg^2), "Lfrac", "Vfrac",
+                                "n_psi" (PA samples behind Vpsi), "R2" (|<exp(2i psi)>| over
+                                the same samples, so -ln(R2)/2 can be formed later)
+    measures (nx, nr, nw, nq)   per-realisation measurements
+    onpulse_bins (nx, nr, 2)    on-pulse window (time bins) of each realisation
+    seeds (nx, nr), snrs (nx, nr)
+    micro_var (nx, nr, nk), micro_var_keys (nk,)   sample variance of the drawn microshot
+                                parameters ("meas_var_<param>_i")
+    exp_var_PA, exp_var_PA_basic (nx,)   analytic expected PA variance (detailed, basic)
+    freq_mhz, time_ms           simulation grid
+    dspec_json                  the dspecParams fields as JSON (arrays as lists)
+    run_info_json               provenance: FIRES version, git commit, time, emission model,
+                                nfold, target S/N, sefd, baseline_correct, nseed, seed,
+                                logstep, param_overrides, config
 
-Version 1 files (lists of compute_segments dicts per x, per-realisation copies of the
-expected variance, a pickled PlotMode object) are converted on load by
-``normalise_sweep_result``, so plotting code only ever sees version 2.
+In memory (what generate_frb returns and ``load_sweep`` gives back, layout version 2) a sweep
+is a dict keyed by sweep value::
+
+    measures[x]  {"phase": {"first"|"last"|"total": {q: (n,)}}, "freq": {"1q".."all": {q: (n,)}},
+                  "onpulse_bins": (n, 2)}
+    V_params[x]  {"meas_var_<param>_i": (n,)}
+    exp_vars[x]  {"exp_var_PA": float, "exp_var_PA_basic": float}
+    snrs[x], seeds[x]   (n,)
+    plus xname, sweep_mode, xvals, dspec_params (fires.utils.utils.dspecParams), plot_mode
+    and run_info. Entry i of every per-x array is realisation i.
+
+``load_sweep`` also reads the pickles of earlier FIRES versions (layout 1: lists of
+compute_segments dicts; layout 2: the in-memory dict above) without importing the classes
+they reference, including the paper-era dspecParams without prop_dict.
 """
 
 from __future__ import annotations
 
 import datetime
+import json
 import os
+import pickle
+import re
 import subprocess
 
 import numpy as np
 
 SWEEP_FORMAT = "fires-sweep"
-SWEEP_FORMAT_VERSION = 2
+SWEEP_FORMAT_VERSION = 2   # in-memory layout
+NPZ_FORMAT_VERSION = 3     # on-disk .npz
 
 PHASE_KEYS = ("first", "last", "total")
 FREQ_KEYS = ("1q", "2q", "3q", "4q", "all")
-QUANTITIES = ("Vpsi", "Lfrac", "Vfrac", "n_psi")
+NPZ_WINDOWS = ("first", "last", "1q", "2q", "3q", "4q", "all")
+QUANTITIES = ("Vpsi", "Lfrac", "Vfrac", "n_psi", "R2")
+SWEEP_FILE_SUFFIXES = (".npz", ".pkl")
 
 
 # --------------------------------------------------------------------------- building
@@ -60,7 +76,7 @@ def _float_or_nan(v):
 
 def columnar_measures(seg_list):
 	"""
-	Turn a list of per-realisation compute_segments dicts into the v2 columnar layout
+	Turn a list of per-realisation compute_segments dicts into the columnar layout
 	(one array per window and quantity). Missing entries become NaN.
 	"""
 	seg_list = list(seg_list)
@@ -175,10 +191,16 @@ def _first_non_none(seq):
 	return seq
 
 
+def _current_key(key):
+	"""Current name of an older V_params/exp_vars key: meas_var_tau_ms_i -> meas_var_tau_i, exp_var_width_ms -> exp_var_width."""
+	return re.sub(r'_ms(_i)?$', lambda m: m.group(1) or '', key) if key.startswith(("meas_var_", "exp_var_")) else key
+
+
 def _legacy_exp_vars(exp_x):
 	"""v1 exp_vars[x] ({key: [per-realisation value]}, PA as [detailed, basic]) -> v2 scalars."""
 	out = {}
 	for key, vals in (exp_x or {}).items():
+		key = _current_key(key)
 		v = _first_non_none(vals)
 		if v is None or (isinstance(v, (list, tuple)) and all(e is None for e in v)):
 			continue
@@ -218,7 +240,7 @@ def normalise_sweep_result(obj):
 		"sweep_mode": getattr(dspec_params, "sweep_mode", None),
 		"xvals": obj.get("xvals"),
 		"measures": {v: columnar_measures(measures.get(v, [])) for v in xvals},
-		"V_params": {v: {k: np.array([_float_or_nan(a) for a in arr], dtype=float)
+		"V_params": {v: {_current_key(k): np.array([_float_or_nan(a) for a in arr], dtype=float)
 						 for k, arr in (V_params.get(v, {}) or {}).items()} for v in xvals},
 		"exp_vars": {v: _legacy_exp_vars(exp_vars.get(v, {})) for v in xvals},
 		"snrs": {v: np.array([_float_or_nan(s) for s in snrs.get(v, [])], dtype=float) for v in xvals},
@@ -320,3 +342,240 @@ def merge_sweep_results(results):
 		"plot_mode": head.get("plot_mode"),
 		"run_info": head.get("run_info", {}),
 	}
+
+
+# --------------------------------------------------------------------------- dspec_params <-> JSON
+
+_DSPEC_FIELDS = ('gdict', 'sd_dict', 'scint_dict', 'prop_dict', 'freq_mhz', 'freq_res_mhz', 'time_ms',
+				 'time_res_ms', 'seed', 'nseed', 'sefd', 'ref_freq_mhz', 'phase_window', 'freq_window',
+				 'buffer_frac', 'sweep_mode')
+# Paper-era dspecParams: no prop_dict, scattering index stored after sefd
+_PAPER_DSPEC_FIELDS = ('gdict', 'sd_dict', 'scint_dict', 'freq_mhz', 'freq_res_mhz', 'time_ms', 'time_res_ms',
+					   'seed', 'nseed', 'sefd', 'scattering_index', 'ref_freq_mhz', 'phase_window',
+					   'freq_window', 'buffer_frac', 'sweep_mode')
+
+
+def _json_default(o):
+	if isinstance(o, np.ndarray):
+		return o.tolist()
+	if isinstance(o, np.generic):
+		return o.item()
+	if isinstance(o, (datetime.date, datetime.time)):
+		return o.isoformat()
+	return repr(o)
+
+
+def _to_json(obj):
+	return json.dumps(obj, default=_json_default)
+
+
+def _arrays_from_lists(d):
+	"""Numeric lists of a gdict/sd_dict back to float arrays (dicts and strings unchanged)."""
+	if not isinstance(d, dict):
+		return d
+	out = {}
+	for k, v in d.items():
+		if isinstance(v, list) and all(isinstance(e, (int, float)) or e is None for e in v):
+			out[k] = np.asarray([np.nan if e is None else e for e in v], dtype=float)
+		else:
+			out[k] = v
+	return out
+
+
+def dspec_params_to_json(dspec_params):
+	"""JSON string of a dspecParams (or None); freq_mhz and time_ms are stored as separate arrays."""
+	if dspec_params is None:
+		return "null"
+	fields = {f: getattr(dspec_params, f) for f in _DSPEC_FIELDS if f not in ('freq_mhz', 'time_ms')}
+	return _to_json(fields)
+
+
+def dspec_params_from_json(text, freq_mhz=None, time_ms=None):
+	from fires.utils.utils import dspecParams
+	fields = json.loads(text)
+	if fields is None:
+		return None
+	fields['gdict'] = _arrays_from_lists(fields.get('gdict'))
+	fields['sd_dict'] = _arrays_from_lists(fields.get('sd_dict'))
+	fields['freq_mhz'] = None if freq_mhz is None else np.asarray(freq_mhz)
+	fields['time_ms'] = None if time_ms is None else np.asarray(time_ms)
+	return dspecParams(**{f: fields.get(f) for f in _DSPEC_FIELDS})
+
+
+def _default_prop_dict(scattering_index):
+	return {'scattering_index': float(scattering_index), 'scattering_screen': 'thin', 'scattering_drm_dt': 0.0,
+			'RM': 0.0, 'order': 'pre', 'chain': None, 'derotate': True}
+
+
+def _dspec_params_from_args(args):
+	"""dspecParams from the constructor args of a pickled one, current or paper-era layout."""
+	from fires.utils.utils import dspecParams
+	args = list(args)
+	if len(args) == len(_DSPEC_FIELDS) and (isinstance(args[3], dict) or args[3] is None):
+		return dspecParams(*args)
+	if len(args) == len(_PAPER_DSPEC_FIELDS):
+		old = dict(zip(_PAPER_DSPEC_FIELDS, args))
+		old['prop_dict'] = _default_prop_dict(old.pop('scattering_index'))
+		return dspecParams(**old)
+	raise ValueError(f"Unrecognised dspecParams layout with {len(args)} fields")
+
+
+# --------------------------------------------------------------------------- .npz (format 3)
+
+def sweep_npz_path(path):
+	"""``path`` with its extension replaced by .npz."""
+	return os.path.splitext(path)[0] + ".npz"
+
+
+def write_sweep_npz(result, path):
+	"""Write an in-memory sweep dict (any layout) to ``path`` as a format-3 .npz; returns the path."""
+	r = normalise_sweep_result(result)
+	xvals = np.asarray(r["xvals"], dtype=float)
+	nx = xvals.size
+	n_real = np.array([len(r["snrs"].get(v, ())) for v in xvals], dtype=np.int64)
+	nr = int(n_real.max()) if nx else 0
+	keys = []
+	for v in xvals:
+		keys += [k for k in r["V_params"].get(v, {}) if k not in keys]
+	measures = np.full((nx, nr, len(NPZ_WINDOWS), len(QUANTITIES)), np.nan)
+	bins = np.full((nx, nr, 2), -1, dtype=np.int64)
+	seeds = np.full((nx, nr), -1, dtype=np.int64)
+	snrs = np.full((nx, nr), np.nan)
+	micro = np.full((nx, nr, len(keys)), np.nan)
+	exp_pa = np.full(nx, np.nan)
+	exp_basic = np.full(nx, np.nan)
+	for i, v in enumerate(xvals):
+		n = n_real[i]
+		m = r["measures"].get(v, {})
+		for w, win in enumerate(NPZ_WINDOWS):
+			group = "phase" if win in ("first", "last") else "freq"
+			for q, quantity in enumerate(QUANTITIES):
+				col = m.get(group, {}).get(win, {}).get(quantity)
+				if col is not None:
+					measures[i, :n, w, q] = col
+		if "onpulse_bins" in m:
+			bins[i, :n] = m["onpulse_bins"]
+		seed_col = r.get("seeds", {}).get(v)
+		if seed_col is not None and len(seed_col) == n:
+			seeds[i, :n] = seed_col
+		snrs[i, :n] = r["snrs"][v]
+		for j, k in enumerate(keys):
+			col = r["V_params"].get(v, {}).get(k)
+			if col is not None:
+				micro[i, :n, j] = col
+		e = r["exp_vars"].get(v, {})
+		exp_pa[i] = _float_or_nan(e.get("exp_var_PA"))
+		exp_basic[i] = _float_or_nan(e.get("exp_var_PA_basic"))
+	dsp = r.get("dspec_params")
+	grid = {}
+	if dsp is not None:
+		grid = {"freq_mhz": np.asarray(dsp.freq_mhz, dtype=float), "time_ms": np.asarray(dsp.time_ms, dtype=float)}
+	np.savez_compressed(
+		path,
+		format=np.array(SWEEP_FORMAT), format_version=np.array(NPZ_FORMAT_VERSION),
+		xname=np.array(str(r.get("xname"))), sweep_mode=np.array(str(r.get("sweep_mode"))),
+		plot_mode=np.array(str(r.get("plot_mode"))),
+		xvals=xvals, n_real=n_real, windows=np.array(NPZ_WINDOWS), quantities=np.array(QUANTITIES),
+		measures=measures, onpulse_bins=bins, seeds=seeds, snrs=snrs,
+		micro_var=micro, micro_var_keys=np.array(keys, dtype=str),
+		exp_var_PA=exp_pa, exp_var_PA_basic=exp_basic,
+		dspec_json=np.array(dspec_params_to_json(dsp)),
+		run_info_json=np.array(_to_json(r.get("run_info", {}))),
+		**grid,
+	)
+	return path
+
+
+def _optional_str(a):
+	s = str(a)
+	return None if s == "None" else s
+
+
+def read_sweep_npz(path):
+	"""Read a format-3 .npz into the in-memory sweep dict."""
+	with np.load(path, allow_pickle=False) as z:
+		d = {k: z[k] for k in z.files}
+	if str(d.get("format")) != SWEEP_FORMAT or int(d["format_version"]) != NPZ_FORMAT_VERSION:
+		raise ValueError(f"{path} is not a fires-sweep format {NPZ_FORMAT_VERSION} file")
+	windows = [str(w) for w in d["windows"]]
+	quantities = [str(q) for q in d["quantities"]]
+	keys = [str(k) for k in d["micro_var_keys"]]
+	xvals = np.asarray(d["xvals"], dtype=float)
+	out = {
+		"format": SWEEP_FORMAT, "format_version": SWEEP_FORMAT_VERSION,
+		"xname": _optional_str(d["xname"]), "sweep_mode": _optional_str(d["sweep_mode"]),
+		"xvals": xvals, "measures": {}, "V_params": {}, "exp_vars": {}, "snrs": {}, "seeds": {},
+		"dspec_params": dspec_params_from_json(str(d["dspec_json"]), d.get("freq_mhz"), d.get("time_ms")),
+		"plot_mode": _optional_str(d["plot_mode"]),
+		"run_info": json.loads(str(d["run_info_json"])),
+	}
+	for i, v in enumerate(xvals):
+		n = int(d["n_real"][i])
+		m = {"phase": {}, "freq": {}}
+		for w, win in enumerate(windows):
+			group = "phase" if win in ("first", "last") else "freq"
+			m[group][win] = {q: d["measures"][i, :n, w, j].copy() for j, q in enumerate(quantities)}
+		m["phase"]["total"] = {q: a.copy() for q, a in m["freq"]["all"].items()}
+		m["onpulse_bins"] = d["onpulse_bins"][i, :n].copy()
+		out["measures"][v] = m
+		out["V_params"][v] = {k: d["micro_var"][i, :n, j].copy() for j, k in enumerate(keys)}
+		out["exp_vars"][v] = {"exp_var_PA": float(d["exp_var_PA"][i]), "exp_var_PA_basic": float(d["exp_var_PA_basic"][i])}
+		out["snrs"][v] = d["snrs"][i, :n].copy()
+		out["seeds"][v] = d["seeds"][i, :n].copy()
+	return out
+
+
+# --------------------------------------------------------------------------- old pickles
+
+class _Stub:
+	"""Stand-in for a FIRES class in an old pickle: keeps its constructor args and state."""
+	_fires_name = None
+
+	def __new__(cls, *args, **kwargs):
+		obj = object.__new__(cls)
+		obj._args = args
+		return obj
+
+	def __setstate__(self, state):
+		if isinstance(state, dict):
+			self.__dict__.update(state)
+
+
+class _FiresFreeUnpickler(pickle.Unpickler):
+	"""Unpickler that replaces every fires.* class or function with a _Stub subclass."""
+	def find_class(self, module, name):
+		if module == "fires" or module.startswith("fires."):
+			return type(name, (_Stub,), {"_fires_name": f"{module}.{name}"})
+		return super().find_class(module, name)
+
+
+def _unstub(obj):
+	"""Turn stubs inside a loaded sweep back into plain values (dspecParams, plot-mode name)."""
+	if isinstance(obj, dict):
+		obj = dict(obj)
+		dsp = obj.get("dspec_params")
+		if isinstance(dsp, _Stub):
+			obj["dspec_params"] = _dspec_params_from_args(dsp._args)
+		pm = obj.get("plot_mode")
+		if isinstance(pm, _Stub):
+			obj["plot_mode"] = getattr(pm, "name", None)
+	return obj
+
+
+def _read_sweep_pickle(path):
+	with open(path, "rb") as f:
+		obj = _FiresFreeUnpickler(f).load()
+	if isinstance(obj, dict) and not is_sweep_result(obj) and obj and all(is_sweep_result(v) for v in obj.values()):
+		return type(obj)((k, normalise_sweep_result(_unstub(v))) for k, v in obj.items())
+	return normalise_sweep_result(_unstub(obj))
+
+
+def load_sweep(path):
+	"""
+	Load a sweep file into the in-memory dict: a format-3 .npz, or a pickle written by any
+	earlier FIRES version (read without importing the FIRES classes it names).
+	"""
+	if str(path).endswith(".npz"):
+		return read_sweep_npz(path)
+	return _read_sweep_pickle(path)
+

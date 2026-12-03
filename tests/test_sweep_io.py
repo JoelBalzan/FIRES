@@ -61,3 +61,88 @@ def test_merge_concatenates_and_pads_missing_keys():
     np.testing.assert_array_equal(m["snrs"][1.0], [50.0, np.nan])
     np.testing.assert_array_equal(m["seeds"][1.0], [3, 4])
     assert m["exp_vars"][1.0]["exp_var_PA"] == 7.0  # first finite value wins
+
+
+def _result_with_params():
+    from fires.utils.utils import dspecParams
+    dsp = dspecParams(gdict={"tau": np.array([0.1]), "N": np.array([100.0]), "amp_sampling": {"dist": "normal"}},
+                      sd_dict={"sd_PA": 30.0}, scint_dict=None,
+                      prop_dict={"scattering_index": -4.0, "chain": [{"type": "rm", "RM": 5.0}]},
+                      freq_mhz=np.arange(3.0), freq_res_mhz=1.0, time_ms=np.arange(5.0), time_res_ms=1.0,
+                      seed=3, nseed=2, sefd=0.0, ref_freq_mhz=1000.0, phase_window="total",
+                      freq_window="full-band", buffer_frac=0.1, sweep_mode="sd")
+    results = [(1.0, _seg(1.0), {"meas_var_PA_i": 9.0}, 50.0, 3), (1.0, _seg(np.nan), {"meas_var_PA_i": 8.0}, None, 4),
+               (2.0, _seg(5.0), {"meas_var_PA_i": 7.0}, 60.0, 3)]
+    return build_sweep_result("PA", [1.0, 2.0], "sd", results,
+                              {1.0: {"exp_var_PA": 1.5, "exp_var_PA_basic": 1.2}, 2.0: {"exp_var_PA": None}},
+                              dsp, "pa_var", {"param_overrides": {"N": 100.0}})
+
+
+def test_npz_round_trip(tmp_path):
+    import subprocess
+    import sys
+    from fires.utils.sweep_io import load_sweep, write_sweep_npz
+    r = _result_with_params()
+    path = str(tmp_path / "s.npz")
+    write_sweep_npz(r, path)
+    with np.load(path, allow_pickle=False) as z:
+        assert z["measures"].shape == (2, 2, 7, 5)
+        assert list(z["n_real"]) == [2, 1]
+        assert z["seeds"][1, 1] == -1 and np.isnan(z["snrs"][1, 1])
+    # Readable with numpy alone
+    code = f"import numpy as np, sys; z = np.load({path!r}, allow_pickle=False); z['measures']; assert 'fires' not in sys.modules"
+    subprocess.run([sys.executable, "-c", code], check=True)
+    back = load_sweep(path)
+    for x in (1.0, 2.0):
+        for group in ("phase", "freq"):
+            for win, cols in r["measures"][x][group].items():
+                for q in ("Vpsi", "Lfrac", "Vfrac", "n_psi", "R2"):
+                    expect = r["measures"][x]["freq"]["all"][q] if (group, win) == ("phase", "total") else cols[q]
+                    np.testing.assert_array_equal(back["measures"][x][group][win][q], expect)
+        np.testing.assert_array_equal(back["snrs"][x], r["snrs"][x])
+        np.testing.assert_array_equal(back["seeds"][x], r["seeds"][x])
+        np.testing.assert_array_equal(back["V_params"][x]["meas_var_PA_i"], r["V_params"][x]["meas_var_PA_i"])
+    assert back["exp_vars"][1.0] == {"exp_var_PA": 1.5, "exp_var_PA_basic": 1.2}
+    dsp, orig = back["dspec_params"], r["dspec_params"]
+    np.testing.assert_array_equal(dsp.gdict["tau"], orig.gdict["tau"])
+    assert dsp.gdict["amp_sampling"] == {"dist": "normal"} and dsp.sd_dict == {"sd_PA": 30.0}
+    assert dsp.prop_dict == orig.prop_dict and dsp.sweep_mode == "sd" and dsp.seed == 3
+    np.testing.assert_array_equal(dsp.time_ms, orig.time_ms)
+    assert back["run_info"] == {"param_overrides": {"N": 100.0}}
+    assert back["xname"] == "PA" and back["plot_mode"] == "pa_var"
+
+
+def test_paper_era_pickle(tmp_path):
+    import pickle
+    from fires.utils.sweep_io import load_sweep
+    from fires.utils.utils import dspecParams
+    # Paper-era field order (no prop_dict, scattering index after sefd), pickled under the dspecParams name
+    paper = dspecParams({"tau_ms": np.array([0.0])}, {"sd_PA": 10.0}, None, np.arange(4.0), 1.0, np.arange(6.0),
+                        0.5, 7, 10, 0.0, -4.4, 1000.0, "total", "full-band", 0.1, "sd")
+    legacy = _legacy([1.0], {1.0: [1.0, 2.0]})
+    legacy["dspec_params"] = paper
+    legacy["V_params"][1.0]["meas_var_tau_ms_i"] = [0.1, 0.2]
+    legacy["exp_vars"][1.0]["exp_var_width_ms"] = [None, None]
+    path = tmp_path / "old.pkl"
+    path.write_bytes(pickle.dumps(legacy))
+    v2 = load_sweep(str(path))
+    dsp = v2["dspec_params"]
+    assert dsp.prop_dict["scattering_index"] == -4.4
+    np.testing.assert_array_equal(dsp.freq_mhz, np.arange(4.0))
+    assert dsp.ref_freq_mhz == 1000.0 and dsp.sweep_mode == "sd" and dsp.time_res_ms == 0.5
+    assert "meas_var_tau_i" in v2["V_params"][1.0]
+    np.testing.assert_array_equal(v2["measures"][1.0]["freq"]["all"]["Vpsi"], [1.0, 2.0])
+
+
+def test_r2_matches_vpsi():
+    from fires.core.dspec import pa_resultant_length, pa_variance_deg2
+    rng = np.random.default_rng(1)
+    psi = np.deg2rad(rng.normal(20.0, 25.0, 400))
+    psi = (psi + np.pi / 2) % np.pi - np.pi / 2
+    psi[::7] = np.nan
+    r2 = pa_resultant_length(psi)
+    finite = psi[np.isfinite(psi)]
+    assert np.isclose(r2, np.abs(np.mean(np.exp(2j * finite))))
+    # scipy's circvar is 1 - R, so Vpsi and R2 carry the same information
+    assert np.isclose(pa_variance_deg2(psi), np.rad2deg(1.0) ** 2 * (1.0 - r2) / 4.0)
+    assert np.isnan(pa_resultant_length(np.full(3, np.nan)))
