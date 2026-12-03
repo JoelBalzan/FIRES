@@ -1,6 +1,7 @@
 # This file defines the dataclass-based schema for the FIRES configuration.
 
 ### IMPORTS ###
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional
 
@@ -91,8 +92,10 @@ class Propagation:
 @dataclass
 class PowerLawAmp:
     alpha: float
-    xmin_scale: float
-    xmax_scale: float
+    A_min_Jy: Optional[float] = None        # lower bound of p(A) ~ A^-alpha (Jy)
+    A_max_Jy: Optional[float] = None        # upper bound (Jy)
+    xmin_scale: Optional[float] = None      # deprecated: lower bound = amplitude_Jy * xmin_scale
+    xmax_scale: Optional[float] = None      # deprecated: upper bound = amplitude_Jy * xmax_scale
 
 @dataclass
 class LogNormalAmp:
@@ -100,8 +103,10 @@ class LogNormalAmp:
 
 @dataclass
 class UniformAmp:
-    low_scale: float
-    high_scale: float
+    A_min_Jy: Optional[float] = None        # A ~ U(A_min_Jy, A_max_Jy)
+    A_max_Jy: Optional[float] = None
+    low_scale: Optional[float] = None       # deprecated: lower bound = |amplitude_Jy| * low_scale
+    high_scale: Optional[float] = None      # deprecated: upper bound = |amplitude_Jy| * high_scale
 
 @dataclass
 class AmplitudeDistribution:
@@ -334,6 +339,25 @@ def _parse_chain(prop_raw: Dict[str, Any]) -> Optional[Chain]:
             raise ValueError(f"'{where}' has unknown type '{stype}': choose 'scatter' or 'rm'")
     return Chain(steps=steps)
 
+def _amp_bounds(tbl, where, legacy):
+    """
+    Amplitude bounds of a power-law or uniform table: A_min_Jy and A_max_Jy (Jy), or the deprecated
+    pair of multiples of amplitude_Jy named in legacy. Exactly one form must be given.
+    """
+    has_abs = tbl.get("A_min_Jy") is not None or tbl.get("A_max_Jy") is not None
+    has_legacy = any(tbl.get(k) is not None for k in legacy)
+    if has_abs and has_legacy:
+        raise ValueError(f"{where}: give A_min_Jy/A_max_Jy or the deprecated {legacy[0]}/{legacy[1]}, not both")
+    if has_legacy:
+        warnings.warn(f"{where}: {legacy[0]}/{legacy[1]} are deprecated; give the bounds in Jy as "
+                      "A_min_Jy/A_max_Jy", DeprecationWarning, stacklevel=3)
+        return {legacy[0]: float(_require(tbl, legacy[0], where)), legacy[1]: float(_require(tbl, legacy[1], where))}
+    lo, hi = float(_require(tbl, "A_min_Jy", where)), float(_require(tbl, "A_max_Jy", where))
+    if not (0.0 <= lo < hi):
+        raise ValueError(f"{where}: need 0 <= A_min_Jy < A_max_Jy, got {lo}, {hi}")
+    return {"A_min_Jy": lo, "A_max_Jy": hi}
+
+
 def parse_fires_config(raw: Dict[str, Any]) -> FiresConfig:
     """Parse raw fires.toml dictionary into a strongly typed FiresConfig."""
     if not isinstance(raw, dict):
@@ -400,20 +424,18 @@ def parse_fires_config(raw: Dict[str, Any]) -> FiresConfig:
         amp_dist = AmplitudeDistribution(type=str(_require(amp_raw, "type", f"{where}.amplitude_distribution")).lower())
         if isinstance(amp_raw.get("powerlaw"), dict):
             pw = amp_raw["powerlaw"]
-            amp_dist.powerlaw = PowerLawAmp(
-                alpha=float(_require(pw, "alpha", f"{where}.amplitude_distribution.powerlaw")),
-                xmin_scale=float(_require(pw, "xmin_scale", f"{where}.amplitude_distribution.powerlaw")),
-                xmax_scale=float(_require(pw, "xmax_scale", f"{where}.amplitude_distribution.powerlaw")),
-            )
+            amp_dist.powerlaw = PowerLawAmp(alpha=float(_require(pw, "alpha", f"{where}.amplitude_distribution.powerlaw")),
+                                            **_amp_bounds(pw, f"{where}.amplitude_distribution.powerlaw",
+                                                          ("xmin_scale", "xmax_scale")))
+            if amp_dist.powerlaw.A_min_Jy is not None and amp_dist.powerlaw.A_min_Jy <= 0.0:
+                raise ValueError(f"{where}.amplitude_distribution.powerlaw: A_min_Jy must be > 0")
         if isinstance(amp_raw.get("lognormal"), dict):
             ln = amp_raw["lognormal"]
             amp_dist.lognormal = LogNormalAmp(sigma=float(_require(ln, "sigma", f"{where}.amplitude_distribution.lognormal")))
         if isinstance(amp_raw.get("uniform"), dict):
             uu = amp_raw["uniform"]
-            amp_dist.uniform = UniformAmp(
-                low_scale=float(_require(uu, "low_scale", f"{where}.amplitude_distribution.uniform")),
-                high_scale=float(_require(uu, "high_scale", f"{where}.amplitude_distribution.uniform")),
-            )
+            amp_dist.uniform = UniformAmp(**_amp_bounds(uu, f"{where}.amplitude_distribution.uniform",
+                                                         ("low_scale", "high_scale")))
 
         components.append(
             GaussianComponent(

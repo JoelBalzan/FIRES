@@ -106,8 +106,8 @@ psi0_deg  = 0.0                # Constant PA offset (deg) added to the RVM swing
 [[emission.components]]
 t0_ms           = -2.0     # Component centroid arrival time (ms). Microshot arrival times are drawn from N(t0, width/FWHM_factor).
 width_ms        = 0.5      # Gaussian envelope FWHM (ms) of the component. Defines the macro-pulse width that contains the microshots.
-amplitude_Jy    = 0.2      # Mean amplitude (Jy) of individual microshots. Actual per-microshot amplitudes are drawn from
-                           # the amplitude_distribution centred on this value.
+amplitude_Jy    = 0.2      # Mean microshot amplitude (Jy) for the normal and lognormal distributions;
+                           # powerlaw and uniform use their own A_min_Jy/A_max_Jy.
 spectral_index  = 0.0      # Power-law spectral index: I(nu) ~ (nu / nu_ref)^spectral_index. Applied per microshot.
 tau_ms          = 0     # Global scattering timescale (ms) at reference_freq_MHz. When sd_tau = 0, this single
                            # value is convolved with the full dspec. When sd_tau > 0, each microshot gets its own tau_i.
@@ -167,15 +167,15 @@ type = "powerlaw"  # One of: "normal", "lognormal", "powerlaw", "uniform".
 
 [emission.components.amplitude_distribution.powerlaw]
 alpha      = 3    # Power-law exponent: p(A) ~ A^(-alpha). Active when type = "powerlaw".
-xmin_scale = 0.1  # Lower truncation bound = amplitude_Jy * xmin_scale.
-xmax_scale = 10.0 # Upper truncation bound = amplitude_Jy * xmax_scale.
+A_min_Jy   = 0.02 # Lower bound (Jy) of p(A) ~ A^(-alpha).
+A_max_Jy   = 2.0  # Upper bound (Jy).
 
 [emission.components.amplitude_distribution.lognormal]
 sigma = 0.3  # Log-space standard deviation. Active when type = "lognormal".
 
 [emission.components.amplitude_distribution.uniform]
-low_scale  = 0.0 # Lower bound of uniform draw = |amplitude_Jy| * low_scale. Active when type = "uniform".
-high_scale = 2.0 # Upper bound of uniform draw = |amplitude_Jy| * high_scale.
+A_min_Jy   = 0.0 # Lower bound (Jy) of the uniform draw. Active when type = "uniform".
+A_max_Jy   = 0.4 # Upper bound (Jy).
 
 # ==========================================================
 # ANALYSIS / SWEEP CONTROL

@@ -1,0 +1,63 @@
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import fires
+from fires.config.schema import parse_fires_config
+from fires.core.genfns import _amplitude_bounds, _draw_amplitudes
+from fires.utils.config import _read_toml
+
+
+def _default_raw():
+    return _read_toml(Path(fires.__file__).parent / "config" / "fires.toml")
+
+
+@pytest.mark.parametrize("alpha", [1.0, 2.0, 3.0])
+def test_powerlaw_absolute_bounds(alpha):
+    cfg = {"dist": "powerlaw", "powerlaw_alpha": alpha, "powerlaw_A_min": 0.1, "powerlaw_A_max": 10.0}
+    assert _amplitude_bounds("powerlaw", 123.0, cfg) == (0.1, 10.0)   # amplitude_Jy is ignored
+    a = _draw_amplitudes(np.random.default_rng(0), 200_000, 123.0, 0.0, cfg)
+    assert a.min() >= 0.1 and a.max() <= 10.0
+    # fraction below the geometric midpoint matches the analytic CDF
+    x = np.sqrt(0.1 * 10.0)
+    if alpha == 1.0:
+        cdf = 0.5
+    else:
+        p = 1 - alpha
+        cdf = (x ** p - 0.1 ** p) / (10.0 ** p - 0.1 ** p)
+    assert abs(np.mean(a < x) - cdf) < 0.01
+
+
+def test_uniform_absolute_bounds():
+    cfg = {"dist": "uniform", "uniform_A_min": 1.0, "uniform_A_max": 3.0}
+    assert _amplitude_bounds("uniform", 0.5, cfg) == (1.0, 3.0)
+
+
+def test_legacy_scale_keys_keep_old_bounds():
+    cfg = {"dist": "powerlaw", "powerlaw_alpha": 3.0, "powerlaw_xmin_scale": 0.1, "powerlaw_xmax_scale": 10.0}
+    assert np.allclose(_amplitude_bounds("powerlaw", 1.5, cfg), (0.15, 15.0))
+    cfg = {"dist": "uniform", "uniform_low_scale": 0.0, "uniform_high_scale": 2.0}
+    assert np.allclose(_amplitude_bounds("uniform", 1.5, cfg), (0.0, 3.0))
+
+
+def test_schema_rejects_both_forms_and_warns_on_legacy():
+    raw = _default_raw()
+    pw = raw["emission"]["components"][0]["amplitude_distribution"]["powerlaw"]
+    pw.update(xmin_scale=0.1, xmax_scale=10.0)
+    with pytest.raises(ValueError):
+        parse_fires_config(raw)
+    del pw["A_min_Jy"], pw["A_max_Jy"]
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        parse_fires_config(raw)
+    assert any(issubclass(x.category, DeprecationWarning) for x in w)
+
+
+def test_schema_rejects_bad_bounds():
+    raw = _default_raw()
+    raw["emission"]["components"][0]["amplitude_distribution"]["powerlaw"].update(A_min_Jy=2.0, A_max_Jy=1.0)
+    with pytest.raises(ValueError):
+        parse_fires_config(raw)
+

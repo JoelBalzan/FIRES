@@ -237,7 +237,7 @@ Each component is a Gaussian envelope containing a population of microshots. Mul
 |-----|------|-------------|
 | `t0_ms` | float | Component centroid arrival time (ms). Microshot `t0_i` are drawn from `N(t0, width / FWHM_factor)`. |
 | `width_ms` | float | Gaussian envelope FWHM (ms). Defines the macro-pulse width that contains the microshots. |
-| `amplitude_Jy` | float | Mean microshot amplitude (Jy). The actual per-microshot amplitude is drawn from the configured `amplitude_distribution` centred on this mean. |
+| `amplitude_Jy` | float | Mean microshot amplitude (Jy) for the `normal` and `lognormal` amplitude distributions. The `powerlaw` and `uniform` distributions use their own `A_min_Jy`/`A_max_Jy`. |
 | `spectral_index` | float | Power-law spectral index: `I_i(nu) = A_i * (nu / nu_ref)^spectral_index`. Applied per microshot. |
 | `tau_ms` | float | Scattering timescale (ms) at `reference_freq_MHz`. Behaviour depends on `tau_sigma_ms` in `microshot_scatter`: if `tau_sigma_ms = 0`, this single tau is convolved with the full dspec after microshot summing; if `tau_sigma_ms > 0`, each microshot gets its own `tau_i` and is scattered individually before summing. |
 | `dm` | float | Dispersion measure (pc cm^-3). Produces frequency-dependent time delays: `Delta_t(DM, nu) = 4.15 ms * DM * (nu^-2 - nu_ref^-2)`. |
@@ -299,7 +299,7 @@ When `analysis.sweep.mode = "mean"`, the micro-variance for the swept parameter 
 
 ## `[emission.components.amplitude_distribution]`
 
-Controls the sampling of microshot amplitudes about the component mean.
+Controls the sampling of microshot amplitudes. The power-law and uniform distributions are defined between two amplitudes in Jy; the normal and log-normal distributions are defined about the mean `amplitude_Jy`.
 
 | Key | Type | Description |
 |-----|------|-------------|
@@ -310,12 +310,12 @@ Controls the sampling of microshot amplitudes about the component mean.
 | Key | Description |
 |-----|-------------|
 | `alpha` | Power-law exponent: `p(A) ~ A^(-alpha)`. |
-| `xmin_scale` | Lower truncation bound = `amplitude_Jy * xmin_scale`. |
-| `xmax_scale` | Upper truncation bound = `amplitude_Jy * xmax_scale`. |
+| `A_min_Jy`, `A_max_Jy` | Lower and upper bounds of the power law (Jy), `0 < A_min_Jy < A_max_Jy`. `amplitude_Jy` is not used. |
+| `xmin_scale`, `xmax_scale` | **Deprecated.** Bounds as multiples of `amplitude_Jy`. Still read, with a `DeprecationWarning`; cannot be combined with `A_min_Jy`/`A_max_Jy`. Equivalent to `A_min_Jy = amplitude_Jy * xmin_scale`, `A_max_Jy = amplitude_Jy * xmax_scale`. |
 
-Sampling formula (`sample_powerlaw`, genfns.py:551-558):
+Sampling formula (`sample_powerlaw`):
 ```python
-A = (xmin^(1-alpha) + u * (xmax^(1-alpha) - xmin^(1-alpha)))^(1/(1-alpha))
+A = (A_min^(1-alpha) + u * (A_max^(1-alpha) - A_min^(1-alpha)))^(1/(1-alpha))
 ```
 
 ### `type = "lognormal"`
@@ -328,8 +328,8 @@ A = (xmin^(1-alpha) + u * (xmax^(1-alpha) - xmin^(1-alpha)))^(1/(1-alpha))
 
 | Key | Description |
 |-----|-------------|
-| `low_scale` | Lower bound = `|amplitude_Jy| * low_scale`. |
-| `high_scale` | Upper bound = `|amplitude_Jy| * high_scale`. |
+| `A_min_Jy`, `A_max_Jy` | Bounds of the uniform draw (Jy). `amplitude_Jy` is not used. |
+| `low_scale`, `high_scale` | **Deprecated.** Bounds as multiples of `amplitude_Jy`. Still read, with a `DeprecationWarning`; cannot be combined with `A_min_Jy`/`A_max_Jy`. |
 
 ### `type = "normal"`
 

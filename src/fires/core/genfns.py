@@ -328,6 +328,24 @@ def _triple_convolution_with_width_pdf(
 	return hf, h2f
 
 
+def _amplitude_bounds(dist, mean_amp, cfg):
+	"""
+	(A_lo, A_hi) in Jy of a power-law or uniform amplitude distribution: the configured A_min/A_max,
+	or, for configs using the deprecated *_scale keys, those multiples of amplitude_Jy.
+	"""
+	if dist not in ("powerlaw", "uniform"):
+		raise ValueError(f"_amplitude_bounds: no bounds for distribution '{dist}'")
+	if cfg.get(f"{dist}_A_min") is not None:
+		return float(cfg[f"{dist}_A_min"]), float(cfg[f"{dist}_A_max"])
+	base = abs(float(mean_amp))
+	if dist == "powerlaw":
+		lo = max(1e-12, max(base, 1e-12) * float(cfg.get("powerlaw_xmin_scale", 0.1)))
+		hi = max(lo * (1.0 + 1e-9), max(base, 1e-12) * float(cfg.get("powerlaw_xmax_scale", 10.0)))
+		return lo, hi
+	lo, hi = base * float(cfg.get("uniform_low_scale", 0.0)), base * float(cfg.get("uniform_high_scale", 2.0))
+	return min(lo, hi), max(lo, hi)
+
+
 def _draw_amplitudes(rng, n, mean_amp, sd_amp, amp_sampling):
 	"""n microshot amplitudes from the configured distribution, using a local Generator.
 
@@ -339,10 +357,8 @@ def _draw_amplitudes(rng, n, mean_amp, sd_amp, amp_sampling):
 	dist = {"gaussian": "normal", "log_normal": "lognormal", "power_law": "powerlaw"}.get(dist, dist)
 	mean_amp, sd_amp = float(mean_amp), float(sd_amp)
 	if dist == "powerlaw":
-		alpha = float(cfg.get("powerlaw_alpha", 1.8))
-		base = max(abs(mean_amp), 1e-12)
-		xmin = max(1e-12, base * float(cfg.get("powerlaw_xmin_scale", 0.1)))
-		xmax = max(xmin * (1.0 + 1e-9), base * float(cfg.get("powerlaw_xmax_scale", 10.0)))
+		alpha = float(cfg.get("powerlaw_alpha", 3.0))
+		xmin, xmax = _amplitude_bounds("powerlaw", mean_amp, cfg)
 		u = rng.uniform(size=n)
 		if alpha == 1:
 			return xmin * (xmax / xmin) ** u
@@ -354,9 +370,8 @@ def _draw_amplitudes(rng, n, mean_amp, sd_amp, amp_sampling):
 		mu = np.log(max(mean_amp, 1e-12)) - 0.5 * sigma ** 2
 		return rng.lognormal(mu, sigma, size=n)
 	if dist == "uniform":
-		lo = abs(mean_amp) * float(cfg.get("uniform_low_scale", 0.0))
-		hi = abs(mean_amp) * float(cfg.get("uniform_high_scale", 2.0))
-		return rng.uniform(min(lo, hi), max(lo, hi), size=n)
+		lo, hi = _amplitude_bounds("uniform", mean_amp, cfg)
+		return rng.uniform(lo, hi, size=n)
 	return rng.normal(mean_amp, sd_amp, size=n) if sd_amp > 0 else np.full(n, mean_amp)
 
 
@@ -649,25 +664,10 @@ def _sample_amplitude(mean_amp, sd_amp, amp_sampling, plot_multiple_frb=False):
 			sigma = cfg.get("lognormal_sigma")
 			sigma = float(sigma) if sigma is not None else sd_amp
 			logging.info("Amplitude distribution: lognormal (mean=%.6g, sigma=%.6g)", mean_amp, max(sigma, 0.0))
-		elif dist == "powerlaw":
-			alpha = float(cfg.get("powerlaw_alpha", 1.8))
-			xmin_scale = float(cfg.get("powerlaw_xmin_scale", 0.1))
-			xmax_scale = float(cfg.get("powerlaw_xmax_scale", 10.0))
-			logging.info(
-				"Amplitude distribution: powerlaw (alpha=%.6g, xmin_scale=%.6g, xmax_scale=%.6g)",
-				alpha,
-				xmin_scale,
-				xmax_scale,
-			)
-		elif dist == "uniform":
-			low_scale = float(cfg.get("uniform_low_scale", 0.0))
-			high_scale = float(cfg.get("uniform_high_scale", 2.0))
-			logging.info(
-				"Amplitude distribution: uniform (low_scale=%.6g, high_scale=%.6g, mean=%.6g)",
-				low_scale,
-				high_scale,
-				mean_amp,
-			)
+		elif dist in ("powerlaw", "uniform"):
+			lo, hi = _amplitude_bounds(dist, mean_amp, cfg)
+			extra = f", alpha={float(cfg.get('powerlaw_alpha', 3.0)):.6g}" if dist == "powerlaw" else ""
+			logging.info("Amplitude distribution: %s (bounds=[%.6g, %.6g] Jy%s)", dist, lo, hi, extra)
 		_AMP_DIST_LOGGED = True
 
 	if dist == "normal":
@@ -682,22 +682,11 @@ def _sample_amplitude(mean_amp, sd_amp, amp_sampling, plot_multiple_frb=False):
 		return float(sample_lognormal(max(mean_amp, 1e-12), sigma))
 
 	if dist == "powerlaw":
-		alpha = float(cfg.get("powerlaw_alpha", 1.8))
-		xmin_scale = float(cfg.get("powerlaw_xmin_scale", 0.1))
-		xmax_scale = float(cfg.get("powerlaw_xmax_scale", 10.0))
-		base = max(abs(mean_amp), 1e-12)
-		xmin = max(1e-12, base * xmin_scale)
-		xmax = max(xmin * (1.0 + 1e-9), base * xmax_scale)
-		return float(sample_powerlaw(alpha=alpha, xmin=xmin, xmax=xmax))
+		xmin, xmax = _amplitude_bounds("powerlaw", mean_amp, cfg)
+		return float(sample_powerlaw(alpha=float(cfg.get("powerlaw_alpha", 3.0)), xmin=xmin, xmax=xmax))
 
 	if dist == "uniform":
-		low_scale = float(cfg.get("uniform_low_scale", 0.0))
-		high_scale = float(cfg.get("uniform_high_scale", 2.0))
-		base = abs(mean_amp)
-		low = base * low_scale
-		high = base * high_scale
-		if high < low:
-			low, high = high, low
+		low, high = _amplitude_bounds("uniform", mean_amp, cfg)
 		if np.isclose(high, low):
 			return float(low)
 		return float(np.random.uniform(low, high))

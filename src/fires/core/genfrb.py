@@ -77,8 +77,12 @@ def _normalise_master_amp_sampling(amp_cfg):
     out = {
         "dist": "normal",
         "powerlaw_alpha": 3.0,
+        "powerlaw_A_min": None,
+        "powerlaw_A_max": None,
         "powerlaw_xmin_scale": 0.1,
         "powerlaw_xmax_scale": 10.0,
+        "uniform_A_min": None,
+        "uniform_A_max": None,
         "uniform_low_scale": 0.0,
         "uniform_high_scale": 2.0,
         "lognormal_sigma": None,
@@ -96,14 +100,18 @@ def _normalise_master_amp_sampling(amp_cfg):
         pw = asdict(pw)
     if isinstance(pw, dict):
         out["powerlaw_alpha"] = float(pw.get("alpha", out["powerlaw_alpha"]))
-        out["powerlaw_xmin_scale"] = float(pw.get("xmin_scale", out["powerlaw_xmin_scale"]))
-        out["powerlaw_xmax_scale"] = float(pw.get("xmax_scale", out["powerlaw_xmax_scale"]))
+        if pw.get("A_min_Jy") is not None:
+            out["powerlaw_A_min"], out["powerlaw_A_max"] = float(pw["A_min_Jy"]), float(pw["A_max_Jy"])
+        elif pw.get("xmin_scale") is not None:   # deprecated: bounds as multiples of amplitude_Jy
+            out["powerlaw_xmin_scale"], out["powerlaw_xmax_scale"] = float(pw["xmin_scale"]), float(pw["xmax_scale"])
     uu = amp_cfg.get("uniform")
     if is_dataclass(uu):
         uu = asdict(uu)
     if isinstance(uu, dict):
-        out["uniform_low_scale"] = float(uu.get("low_scale", out["uniform_low_scale"]))
-        out["uniform_high_scale"] = float(uu.get("high_scale", out["uniform_high_scale"]))
+        if uu.get("A_min_Jy") is not None:
+            out["uniform_A_min"], out["uniform_A_max"] = float(uu["A_min_Jy"]), float(uu["A_max_Jy"])
+        elif uu.get("low_scale") is not None:    # deprecated: bounds as multiples of amplitude_Jy
+            out["uniform_low_scale"], out["uniform_high_scale"] = float(uu["low_scale"]), float(uu["high_scale"])
     ln = amp_cfg.get("lognormal")
     if is_dataclass(ln):
         ln = asdict(ln)

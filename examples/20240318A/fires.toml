@@ -83,15 +83,15 @@ type = "powerlaw"
 
 [emission.components.amplitude_distribution.powerlaw]
 alpha      = 3.0
-xmin_scale = 0.01
-xmax_scale = 1.0
+A_min_Jy   = 0.015
+A_max_Jy   = 1.5
 
 [emission.components.amplitude_distribution.lognormal]
 sigma = 0.3
 
 [emission.components.amplitude_distribution.uniform]
-low_scale  = 0.0
-high_scale = 2.0
+A_min_Jy   = 0.0
+A_max_Jy   = 3.0
 
 [analysis]
 buffer_fraction = 1.0
