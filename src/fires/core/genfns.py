@@ -14,6 +14,7 @@
 #	--------------------------	Import modules	---------------------------
 
 
+import functools
 import logging
 
 import numpy as np
@@ -24,6 +25,7 @@ from fires.core.efield import efield_from_mean_stokes
 from fires.core.noise import add_noise, correct_baseline, scale_dspec_to_target_snr
 from fires.core.rm import rm_correct_dspec
 from fires.scint.lib_ScintillationMaker import simulate_scintillation
+from fires.utils.profiles import boxcar_width
 from fires.utils.utils import gaussian_model, speed_of_light_cgs
 
 logging.basicConfig(level=logging.INFO)
@@ -326,54 +328,138 @@ def _triple_convolution_with_width_pdf(
 	return hf, h2f
 
 
-def _expected_pa_variance(
-	tau, sigma_deg, N, width, A, A_sd,
-	time_ms=None, mg_width_low=None, mg_width_high=None, n_width_samples: int = 31
-):
+def _draw_amplitudes(rng, n, mean_amp, sd_amp, amp_sampling):
+	"""n microshot amplitudes from the configured distribution, using a local Generator.
+
+	Mirrors _sample_amplitude but never touches the global NumPy RNG, so evaluating the
+	expectation does not change the simulated realisation.
 	"""
-	Compute scalar expected PA variance using time-averaged N_eff over the on-pulse region.
-	Returns var_PA_deg2 (float).
+	cfg = amp_sampling if isinstance(amp_sampling, dict) else {}
+	dist = str(cfg.get("dist") or "normal").strip().lower().replace("-", "_")
+	dist = {"gaussian": "normal", "log_normal": "lognormal", "power_law": "powerlaw"}.get(dist, dist)
+	mean_amp, sd_amp = float(mean_amp), float(sd_amp)
+	if dist == "powerlaw":
+		alpha = float(cfg.get("powerlaw_alpha", 1.8))
+		base = max(abs(mean_amp), 1e-12)
+		xmin = max(1e-12, base * float(cfg.get("powerlaw_xmin_scale", 0.1)))
+		xmax = max(xmin * (1.0 + 1e-9), base * float(cfg.get("powerlaw_xmax_scale", 10.0)))
+		u = rng.uniform(size=n)
+		if alpha == 1:
+			return xmin * (xmax / xmin) ** u
+		pw = 1.0 - alpha
+		return (xmin ** pw + u * (xmax ** pw - xmin ** pw)) ** (1.0 / pw)
+	if dist == "lognormal":
+		sigma = cfg.get("lognormal_sigma")
+		sigma = max(float(sigma) if sigma is not None else sd_amp, 0.0)
+		mu = np.log(max(mean_amp, 1e-12)) - 0.5 * sigma ** 2
+		return rng.lognormal(mu, sigma, size=n)
+	if dist == "uniform":
+		lo = abs(mean_amp) * float(cfg.get("uniform_low_scale", 0.0))
+		hi = abs(mean_amp) * float(cfg.get("uniform_high_scale", 2.0))
+		return rng.uniform(min(lo, hi), max(lo, hi), size=n)
+	return rng.normal(mean_amp, sd_amp, size=n) if sd_amp > 0 else np.full(n, mean_amp)
+
+
+def _band_averaged_responses(widths_ms, tau_ms, sc_idx, sc_screen, freq_mhz, ref_freq_mhz, spec_idx,
+							 lag_ms, dl):
 	"""
+	(n_width, n_lag) band-averaged response of an unscattered unit-peak Gaussian of each FWHM,
+	scattered channel by channel with the FIRES kernel and averaged over the band with
+	(nu/nu_ref)**spec_idx weights, i.e. what one microshot contributes to the
+	frequency-averaged profile. Unit peak, so each row carries the microshot fluence a(w).
+	"""
+	freq_mhz = np.asarray(freq_mhz, dtype=float)
+	wts = (freq_mhz / float(ref_freq_mhz)) ** float(spec_idx)
+	wts = wts / np.sum(wts)
+	out = np.empty((len(widths_ms), lag_ms.size))
+	for j, w in enumerate(widths_ms):
+		s = np.exp(-0.5 * (lag_ms / (w / GAUSSIAN_FWHM_FACTOR)) ** 2)
+		if tau_ms > 0:
+			tau_cms = float(tau_ms) * (freq_mhz / float(ref_freq_mhz)) ** float(sc_idx)
+			s = wts @ scatter_dspec(np.repeat(s[None, :], freq_mhz.size, axis=0), dl, tau_cms, screen=sc_screen)
+		out[j] = s
+	return out
 
-	assert time_ms is not None and len(time_ms) >= 3
 
-	# amplitude moments
-	a_mean = float(np.nanmean(A)) if np.ndim(A) > 0 else float(A)
-	a2_mean = a_mean**2 + float(A_sd)**2
-	sigma_rad = np.deg2rad(float(sigma_deg))
+@functools.lru_cache(maxsize=256)
+def _pa_variance_geometric_factor(comps, time_key, sc_idx, sc_screen, freq_key, ref_freq_mhz, amp_key,
+								  n_draws=200, n_width=11, oversample=4, frac=0.95, seed=12345):
+	"""
+	Geometric factor G of the expected within-burst PA variance (see _expected_pa_variance),
 
-	t = np.asarray(time_ms, dtype=float)
-	t_rel = t - np.median(t)
+	    G = E[ (1/n) sum_k sum_i p_ik^2 - sum_i pbar_i^2 ],   p_ik = A_i h_i(t_k) / sum_j A_j h_j(t_k),
 
-	# arrival PDF
-	sigma_arrival_ms = float(width) / GAUSSIAN_FWHM_FACTOR
-	f = _gaussian_on_grid(t_rel, sigma_arrival_ms, normalise="area")
+	where p_ik is microshot i's share of the frequency-averaged intensity in on-pulse bin k and
+	pbar_i its mean over the on-pulse window (the 95 per cent boxcar of the realised profile).
+	G depends only on the microshot arrival times, widths, amplitudes and the scattering, not on
+	the PA spread, so it is cached and shared by every point of a PA-spread sweep. The expectation
+	over the population is evaluated by drawing n_draws populations with a fixed local seed.
 
-	hf, h2f = _triple_convolution_with_width_pdf(
-		t_rel, float(tau) if tau is not None else 0.0, f,
-		width_mean_fwhm_ms=float(width),
-		mg_width_low=mg_width_low,
-		mg_width_high=mg_width_high,
-		n_width_samples=n_width_samples
-	)
+	comps : tuple of (N, t0, width, w_lo_frac, w_hi_frac, tau, spec_idx, A_mean, A_sd) per component.
+	"""
+	t = np.asarray(time_key, dtype=float)
+	freq = np.asarray(freq_key, dtype=float)
+	amp_sampling = dict(amp_key)
+	nt = t.size
+	dt = float(t[1] - t[0])
+	dl = dt / oversample
+	nl = oversample * (nt - 1)
+	lag = (np.arange(2 * nl + 1) - nl) * dl
+	rng = np.random.default_rng(seed)
 
-	N_eff_t = float(N) * (hf**2) / (h2f + 1e-300)  
+	tables = []
+	for (N, t0, width, w_lo, w_hi, tau, spec_idx, A_mean, A_sd) in comps:
+		wgrid = np.linspace(w_lo * width, w_hi * width, n_width) if w_hi > w_lo else np.array([w_lo * width])
+		H = _band_averaged_responses(wgrid, tau, sc_idx, sc_screen, freq, ref_freq_mhz, spec_idx, lag, dl)
+		tables.append((wgrid, H))
 
-	threshold = 0.5 * np.nanmax(hf)
-	mask_on = hf >= threshold
+	vals = []
+	for _ in range(int(n_draws)):
+		Wt = np.zeros((0, nt))
+		for (N, t0, width, w_lo, w_hi, tau, spec_idx, A_mean, A_sd), (wgrid, H) in zip(comps, tables):
+			N = int(N)
+			if N <= 0:
+				continue
+			t_i = rng.normal(t0, width / GAUSSIAN_FWHM_FACTOR, N)
+			w_i = width * rng.uniform(w_lo, w_hi, N)
+			A_i = _draw_amplitudes(rng, N, A_mean, A_sd, amp_sampling)
+			if wgrid.size > 1:
+				j = np.clip(np.rint((w_i - wgrid[0]) / (wgrid[1] - wgrid[0])).astype(int), 0, wgrid.size - 1)
+			else:
+				j = np.zeros(N, dtype=int)
+			sh = np.clip(np.rint((t[None, :] - t_i[:, None]) / dl).astype(int) + nl, 0, 2 * nl)
+			Wt = np.vstack([Wt, A_i[:, None] * H[j[:, None], sh]])
+		I = Wt.sum(axis=0)
+		if not np.any(I > 0):
+			continue
+		left, right = boxcar_width(I, frac=frac)
+		P = Wt[:, left:right + 1] / np.maximum(I[left:right + 1], 1e-300)
+		vals.append(np.mean(np.sum(P ** 2, axis=0)) - np.sum(np.mean(P, axis=1) ** 2))
+	return float(np.mean(vals)) if vals else np.nan
 
-	weights = hf[mask_on]
-	N_eff = N_eff_t[mask_on]
-	
-	if np.nansum(weights) > 0:
-		N_eff = float(np.nansum(N_eff * weights) / np.nansum(weights))
-	else:
-		N_eff = float(np.nanmedian(N_eff))
 
-	var_PA_rad2 = (a2_mean / (4.0 * a_mean**2)) * (1.0 / N_eff) * np.sinh(4.0 * sigma_rad**2)
-	var_PA_deg2 = var_PA_rad2 * (180.0 / np.pi)**2
+def _expected_pa_variance(sigma_deg, comps, time_ms, sc_idx=-4.0, sc_screen="thin", freq_mhz=None,
+						  ref_freq_mhz=1000.0, amp_sampling=None, **kw):
+	"""
+	Expected (noiseless) PA variance in deg^2, as measured by FIRES: the circular variance of
+	psi(t) across the on-pulse bins of one burst (pa_variance_deg2), averaged over realisations.
 
-	return float(var_PA_deg2), hf, h2f, N_eff_t, N_eff
+	Conditional on the microshot amplitudes, arrival times and widths, linearising psi(t) about the
+	mean PA and averaging over Gaussian microshot PAs gives a within-burst linear variance
+	S^2 = sinh(4 sigma^2) G / 4, with G from _pa_variance_geometric_factor. For Gaussian PA
+	deviations the circular variance is (1 - exp(-2 S^2)) / 4. See Appendix A of the FIRES paper.
+	"""
+	if freq_mhz is None:
+		freq_mhz = np.array([float(ref_freq_mhz)])
+	amp_key = tuple(sorted((k, v) for k, v in (amp_sampling or {"dist": "normal"}).items()
+						   if isinstance(v, (int, float, str, type(None)))))
+	comps = tuple(tuple(float(x) for x in c) for c in comps)
+	G = _pa_variance_geometric_factor(comps, tuple(np.asarray(time_ms, dtype=float)), float(sc_idx),
+									  str(sc_screen), tuple(np.asarray(freq_mhz, dtype=float)),
+									  float(ref_freq_mhz), amp_key, **kw)
+	s = np.deg2rad(float(sigma_deg))
+	S2 = 0.25 * np.sinh(4.0 * s ** 2) * G
+	return float(np.rad2deg(np.rad2deg((1.0 - np.exp(-2.0 * S2)) / 4.0))), G
 
 
 def _expected_pa_variance_basic(
@@ -838,26 +924,29 @@ def _measure_and_derotate_rm(dspec, freq_mhz, time_ms, intrinsic_width_bins, buf
 
 
 def _expected_pa_variances(A, width, tau, sd_PA, N_tot, mg_width_low, mg_width_high, time_ms, time_res_ms,
-						   plot_multiple_frb):
+						   plot_multiple_frb, N=None, t0=None, spec_idx=None, sd_A=0.0, amp_sampling=None,
+						   sc_idx=-4.0, sc_screen="thin", freq_mhz=None, ref_freq_mhz=1000.0):
 	"""(detailed, basic) analytic expectations of the PA variance in deg^2, printed for single runs."""
-	exp_V_PA_deg2, _, _, _, _ = _expected_pa_variance(
-		tau=np.mean(tau),
-		sigma_deg=float(sd_PA),
-		N=N_tot,
-		width=np.mean(width),
-		A=np.mean(A),
-		A_sd=np.std(A),
-		time_ms=time_ms,
-		mg_width_low=float(mg_width_low) if np.ndim(mg_width_low) == 0 else float(mg_width_low[0]),
-		mg_width_high=float(mg_width_high) if np.ndim(mg_width_high) == 0 else float(mg_width_high[0]),
-		n_width_samples=100,
+	A, width, tau = (np.atleast_1d(np.asarray(x, dtype=float)) for x in (A, width, tau))
+	ncomp = A.size
+	per = lambda x, default: np.broadcast_to(np.atleast_1d(np.asarray(default if x is None else x, dtype=float)), (ncomp,))
+	N_c = per(N, float(N_tot) / ncomp)
+	t0_c = per(t0, float(np.median(time_ms)))
+	lo_c = per(mg_width_low, 5.0) / 100.0
+	hi_c = per(mg_width_high, 20.0) / 100.0
+	si_c = per(spec_idx, 0.0)
+	comps = [(N_c[g], t0_c[g], width[g], lo_c[g], hi_c[g], tau[g], si_c[g], A[g], float(sd_A))
+			 for g in range(ncomp)]
+	exp_V_PA_deg2, _ = _expected_pa_variance(
+		float(np.atleast_1d(sd_PA)[0]), comps, time_ms, sc_idx=sc_idx, sc_screen=sc_screen, freq_mhz=freq_mhz,
+		ref_freq_mhz=ref_freq_mhz, amp_sampling=amp_sampling,
 	)
 	exp_V_PA_deg2_basic = _expected_pa_variance_basic(
 		width=float(np.nanmean(width)),
 		mg_width_low=float(np.nanmean(mg_width_low)),
 		mg_width_high=float(np.nanmean(mg_width_high)),
 		tau=float(tau) if np.ndim(tau) == 0 else float(tau[0]),
-		sigma_deg=float(sd_PA),
+		sigma_deg=float(np.atleast_1d(sd_PA)[0]),
 		N=N_tot,
 		time_res_ms=time_res_ms
 	)
@@ -884,15 +973,21 @@ def _swept_params(gdict, sd_dict, sweep_mode, xname, variation_parameter):
 	return gdict, sd_dict
 
 
-def _expected_from_params(gdict, sd_dict, time_ms, time_res_ms, print_result=False):
+def _expected_from_params(gdict, sd_dict, time_ms, time_res_ms, print_result=False, freq_mhz=None,
+						  ref_freq_mhz=1000.0, prop_dict=None):
 	"""{'exp_var_PA', 'exp_var_PA_basic'} (deg^2) for these parameters; None when sd_PA = 0 or N <= 1."""
+	prop_dict = prop_dict or {}
 	sd_PA = sd_dict['sd_PA']
 	N_tot = int(np.nansum(gdict['N']))
 	if not (np.all(sd_PA > 0) and N_tot > 1):
 		return {'exp_var_PA': None, 'exp_var_PA_basic': None}
 	exp_detailed, exp_basic = _expected_pa_variances(
 		gdict['A'], gdict['width'], gdict['tau'], sd_PA, N_tot, gdict['mg_width_low'], gdict['mg_width_high'],
-		time_ms, time_res_ms, plot_multiple_frb=not print_result)
+		time_ms, time_res_ms, plot_multiple_frb=not print_result,
+		N=gdict['N'], t0=gdict['t0'], spec_idx=gdict['spec_idx'],
+		sd_A=float(np.atleast_1d(sd_dict['sd_A'])[0]), amp_sampling=gdict.get('amp_sampling'),
+		sc_idx=float(prop_dict.get('scattering_index', -4.0)), sc_screen=str(prop_dict.get('scattering_screen', 'thin')),
+		freq_mhz=freq_mhz, ref_freq_mhz=ref_freq_mhz)
 	return {'exp_var_PA': exp_detailed, 'exp_var_PA_basic': exp_basic}
 
 
@@ -904,7 +999,9 @@ def expected_pa_variance_at(dspec_params, xname=None, variation_parameter=None):
 	"""
 	gdict, sd_dict = _swept_params(dspec_params.gdict, dspec_params.sd_dict, dspec_params.sweep_mode,
 								   xname, variation_parameter)
-	return _expected_from_params(gdict, sd_dict, dspec_params.time_ms, dspec_params.time_res_ms)
+	return _expected_from_params(gdict, sd_dict, dspec_params.time_ms, dspec_params.time_res_ms,
+								 freq_mhz=dspec_params.freq_mhz, ref_freq_mhz=dspec_params.ref_freq_mhz,
+								 prop_dict=dspec_params.prop_dict)
 
 
 def psn_dspec(
@@ -1087,7 +1184,8 @@ def psn_dspec(
 	# here; sweeps compute it once per sweep value (expected_pa_variance_at) instead.
 	exp_vars = {'exp_var_PA': None, 'exp_var_PA_basic': None}
 	if diagnostics and not plot_multiple_frb:
-		exp_vars = _expected_from_params(gdict, sd_dict, time_ms, time_res_ms, print_result=True)
+		exp_vars = _expected_from_params(gdict, sd_dict, time_ms, time_res_ms, print_result=True,
+										 freq_mhz=freq_mhz, ref_freq_mhz=ref_freq_mhz, prop_dict=prop_dict)
 
 	segments = compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac, skip_rm=True)
 	return dspec, snr, V_params, exp_vars, segments

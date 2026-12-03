@@ -1231,6 +1231,8 @@ def _extract_expected_curves(exp_vars, V_params, xvals, param_key='exp_var_PA', 
 
 	exp1 = np.asarray([as_float(exp_vars.get(xv, {}).get(param_key)) for xv in xvals], dtype=float)
 	exp2 = np.asarray([as_float(exp_vars.get(xv, {}).get(f"{param_key}_basic")) for xv in xvals], dtype=float)
+	if param_key == 'exp_var_PA':
+		exp1 = np.asarray(_pa_var_value(exp1), dtype=float)  # detailed model is a (1 - R)/4 circular variance
 	if weight_y_by is not None:
 		wts = np.asarray([as_float(first_value(V_params.get(xv, {}).get(weight_y_by))) for xv in xvals], dtype=float)
 		with np.errstate(invalid='ignore', divide='ignore'):
@@ -1245,10 +1247,15 @@ def _plot_expected(x, frb_dict, ax, V_params, xvals, param_key='exp_var_PA', wei
 	exp1, exp2 = _extract_expected_curves(
 		frb_dict["exp_vars"], V_params, xvals, param_key=param_key, weight_y_by=weight_y_by
 	)
-	# Only the second ("basic") expected series is drawn
+	# Detailed model (Appendix A of the FIRES paper) as the main curve; basic model dotted
+	drawn = False
+	if exp1 is not None and np.any(np.isfinite(exp1)):
+		ax.plot(x, exp1, 'k--', linewidth=2.0, label='Expected')
+		drawn = True
 	if exp2 is not None and np.any(np.isfinite(exp2)):
-		ax.plot(x, exp2, 'k:', linewidth=2.0, label='Expected')
-	else:
+		ax.plot(x, exp2, 'k:', linewidth=1.5, label='Expected (basic)')
+		drawn = True
+	if not drawn:
 		logging.info(f"No valid expected values found for '{param_key}' to plot.")
 
 
