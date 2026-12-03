@@ -1,3 +1,4 @@
+import functools
 import logging
 
 import numpy as np
@@ -351,58 +352,53 @@ def _scatter_4stokes(X4, time_res_ms, tau_cms, pad_factor=5, screen="thin", drm_
 
 
 def _build_irf_fft(tau_pos, time_res_ms, nt, pad_factor, screen="thin"):
+	"""FFT of the padded kernels; cached, since sweeps rebuild the same kernels every realisation."""
+	FH, max_pad, L = _build_irf_fft_cached(tuple(np.asarray(tau_pos, dtype=float)), float(time_res_ms),
+										   int(nt), float(pad_factor), str(screen))
+	return FH, max_pad, L
+
+
+@functools.lru_cache(maxsize=32)
+def _build_irf_fft_cached(tau_key, time_res_ms, nt, pad_factor, screen):
+	tau_pos = np.asarray(tau_key, dtype=float)
 	irf, _, max_pad, L = _build_irf(tau_pos, time_res_ms, nt, pad_factor, screen)
 	# Pad to length L before FFT (irf has max_pad+1 samples, L = nt + max_pad)
 	irf_padded = np.zeros((len(tau_pos), L), dtype=float)
 	irf_padded[:, :max_pad + 1] = irf
-	return np.fft.rfft(irf_padded, n=L, axis=1), max_pad, L
+	FH = np.fft.rfft(irf_padded, n=L, axis=1)
+	FH.setflags(write=False)   # shared between calls through the cache
+	return FH, max_pad, L
 
 
-def _williamson_kernel(t, tau, screen, n_terms=40, x_switch=0.6):
+def _williamson_kernel(t, tau, screen, n_sigma=6.0):
 	"""
 	Pulse-broadening functions of Williamson (1972, MNRAS 157, 55) for a thick scattering slab
-	at one end of the path ("thick", his eq. 12) and a medium filling the whole path ("uniform",
-	eq. 21), with tau the exponential decay time of the tail (as for the thin screen). Each has
-	two equivalent theta-function series: a large-delay series that converges fast for t > tau
-	and a small-delay series that converges fast for t < tau; the switch is at t = x_switch tau.
+	at one end of the path ("thick", first line of his eq. 12) and a medium filling the whole
+	path ("uniform", first line of his eq. 21), with tau the decay time of the exponential tail:
 
-	  thick:   (4/(pi tau)) sum_{n odd} (-1)^((n-1)/2) n exp(-n^2 t/tau)
-	         = sqrt(pi tau/(4 t^3)) sum_{n odd} (-1)^((n-1)/2) n exp(-n^2 pi^2 tau/(16 t))
-	  uniform: (2/tau) sum_{n>=1} (-1)^(n+1) n^2 exp(-n^2 t/tau)
-	         = sqrt(pi tau/t^3) sum_{n odd} (n^2 pi^2 tau/(2 t) - 1) exp(-n^2 pi^2 tau/(4 t))
+	  thick:   h(t) = (4/(pi tau)) sum_{n odd} (-1)^((n-1)/2) n exp(-n^2 t/tau)
+	  uniform: h(t) = (2/tau) sum_{n>=1} (-1)^(n+1) n^2 exp(-n^2 t/tau)
 
-	(The small-delay prefactor of the uniform case is sqrt(pi tau/t^3); Williamson prints
-	sqrt(pi tau/(2 t^3)), which does not match his large-delay series or integrate to one.)
-	Both integrate to one; their mean delays are (pi^2/8) tau and (pi^2/6) tau.
+	Both integrate to one, rise slowly from zero and have mean delays (pi^2/8) tau and
+	(pi^2/6) tau. At small t/tau the terms grow until n ~ sqrt(tau/t) before the exponential
+	takes over, so the sums are taken up to n_max = n_sigma sqrt(tau/t_min) + 5, which keeps the
+	error below ~1e-10 of the peak down to t = 1e-4 tau. Round-off can leave values of order
+	-1e-11 near t = 0; they are clipped to zero.
 	"""
-	t = np.asarray(t, dtype=float)
-	tau = np.asarray(tau, dtype=float)
-	t, tau = np.broadcast_arrays(t, tau)
+	t, tau = np.broadcast_arrays(np.asarray(t, dtype=float), np.asarray(tau, dtype=float))
 	x = t / tau
+	x_min = max(float(np.min(x)), 1e-8)
+	n_max = int(np.ceil(n_sigma * np.sqrt(1.0 / x_min))) + 5
 	out = np.zeros(x.shape, dtype=float)
-	big = x >= x_switch
-	sml = ~big
 	if screen == "thick":
-		n = np.arange(1, 2 * n_terms, 2, dtype=float)
-		sgn = np.where(((n - 1) // 2) % 2 == 0, 1.0, -1.0)
-		if np.any(big):
-			xb = x[big][..., None]
-			out[big] = (4.0 / (np.pi * tau[big])) * np.sum(sgn * n * np.exp(-n ** 2 * xb), axis=-1)
-		if np.any(sml):
-			xs = x[sml][..., None]
-			out[sml] = (np.sqrt(np.pi / (4.0 * x[sml] ** 3)) / tau[sml]
-						* np.sum(sgn * n * np.exp(-n ** 2 * np.pi ** 2 / (16.0 * xs)), axis=-1))
+		for k in range(n_max):
+			n = 2 * k + 1
+			out += (1.0 if k % 2 == 0 else -1.0) * n * np.exp(-n * n * x)
+		out *= 4.0 / (np.pi * tau)
 	elif screen == "uniform":
-		if np.any(big):
-			n = np.arange(1, n_terms + 1, dtype=float)
-			sgn = np.where(n % 2 == 1, 1.0, -1.0)
-			xb = x[big][..., None]
-			out[big] = (2.0 / tau[big]) * np.sum(sgn * n ** 2 * np.exp(-n ** 2 * xb), axis=-1)
-		if np.any(sml):
-			n = np.arange(1, 2 * n_terms, 2, dtype=float)
-			xs = x[sml][..., None]
-			out[sml] = (np.sqrt(np.pi / x[sml] ** 3) / tau[sml]
-						* np.sum((n ** 2 * np.pi ** 2 / (2.0 * xs) - 1.0) * np.exp(-n ** 2 * np.pi ** 2 / (4.0 * xs)), axis=-1))
+		for n in range(1, n_max + 1):
+			out += (1.0 if n % 2 == 1 else -1.0) * n * n * np.exp(-n * n * x)
+		out *= 2.0 / tau
 	else:
 		raise ValueError(f"_williamson_kernel: unknown screen '{screen}'")
 	return np.maximum(out, 0.0)

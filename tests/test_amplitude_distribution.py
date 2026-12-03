@@ -99,7 +99,11 @@ def test_williamson_kernels(screen, mean):
     dt = t[1] - t[0]
     assert abs(h.sum() * dt - 1.0) < 1e-3
     assert abs((t * h).sum() * dt - mean) < 2e-3
-    # the two series agree where they switch
-    lo = _williamson_kernel(np.array([0.59999]), 1.0, screen)
-    hi = _williamson_kernel(np.array([0.60001]), 1.0, screen)
-    assert abs(lo - hi) / hi < 1e-3
+    # small-delay asymptotes (Williamson 1972; uniform prefactor sqrt(pi/x^3), see the docstring)
+    x = np.array([0.05, 0.1])
+    h = _williamson_kernel(x, 1.0, screen)
+    if screen == "thick":
+        asym = np.sqrt(np.pi / (4 * x ** 3)) * np.exp(-np.pi ** 2 / (16 * x))
+    else:
+        asym = np.sqrt(np.pi / x ** 3) * (np.pi ** 2 / (2 * x) - 1) * np.exp(-np.pi ** 2 / (4 * x))
+    assert np.allclose(h, asym, rtol=1e-6)
