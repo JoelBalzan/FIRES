@@ -1125,7 +1125,7 @@ def fold_dspec(
 
 	folded = None
 	all_snrs = []
-	last_V_params = {}
+	fold_V_params = []
 	last_exp_vars = {}
 
 	for i in tqdm(range(nfold), desc="Folding", unit="fold", leave=False):
@@ -1148,14 +1148,18 @@ def fold_dspec(
 
 		folded += dspec
 		all_snrs.append(snr)
-		last_V_params = V_params
+		fold_V_params.append(V_params)
 		last_exp_vars = exp_vars
 
 	folded /= nfold
+	# The folded burst holds the microshots of every fold, so report each microshot-parameter
+	# variance as its mean over the folds (each fold draws the same number of shots).
+	V_params = {key: float(np.nanmean([vp.get(key, np.nan) for vp in fold_V_params]))
+				for key in fold_V_params[0]} if fold_V_params else {}
 
 	snr_mean = float(np.nanmean([s for s in all_snrs if s is not None])) if any(s is not None for s in all_snrs) else None
 
 	segments = compute_segments(folded, dspec_params.freq_mhz, dspec_params.time_ms, dspec_params, dspec_params.buffer_frac, skip_rm=True)
 
-	return folded, snr_mean, last_V_params, last_exp_vars, segments
+	return folded, snr_mean, V_params, last_exp_vars, segments
 
