@@ -29,8 +29,8 @@ def test_expected_variance_scaling():
     assert v_more < v10                              # more overlapping shots -> less variance
     v_sc, _ = _expected_pa_variance(10.0, _comp(tau=1.0), t, freq_mhz=freq, n_draws=50)
     assert v_sc < v10                                # scattering flattens psi(t) within a burst
-    v_big, _ = _expected_pa_variance(89.0, _comp(N=2), t, freq_mhz=freq, n_draws=50)
-    assert v_big <= (180 / np.pi) ** 2 / 4 + 1e-9   # circular variance saturates
+    s = np.deg2rad(10.0)                             # V(psi) = -ln(R)/2 = S^2 = sinh(4 s^2) G / 4
+    assert np.isclose(v10, np.rad2deg(np.rad2deg(0.25 * np.sinh(4 * s ** 2) * G)))
 
 
 def test_central_stat_switch():

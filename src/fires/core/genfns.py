@@ -441,13 +441,13 @@ def _pa_variance_geometric_factor(comps, time_key, sc_idx, sc_screen, freq_key, 
 def _expected_pa_variance(sigma_deg, comps, time_ms, sc_idx=-4.0, sc_screen="thin", freq_mhz=None,
 						  ref_freq_mhz=1000.0, amp_sampling=None, **kw):
 	"""
-	Expected (noiseless) PA variance in deg^2, as measured by FIRES: the circular variance of
-	psi(t) across the on-pulse bins of one burst (pa_variance_deg2), averaged over realisations.
+	Expected (noiseless) PA variance in deg^2, as measured by FIRES: V(psi) = -ln(R)/2 of psi(t)
+	across the on-pulse bins of one burst (pa_variance_deg2), averaged over realisations.
 
 	Conditional on the microshot amplitudes, arrival times and widths, linearising psi(t) about the
-	mean PA and averaging over Gaussian microshot PAs gives a within-burst linear variance
+	mean PA and averaging over Gaussian microshot PAs gives a within-burst variance
 	S^2 = sinh(4 sigma^2) G / 4, with G from _pa_variance_geometric_factor. For Gaussian PA
-	deviations the circular variance is (1 - exp(-2 S^2)) / 4. See Appendix A of the FIRES paper.
+	deviations R = exp(-2 S^2), so V(psi) = S^2. See Appendix A of the FIRES paper.
 	"""
 	if freq_mhz is None:
 		freq_mhz = np.array([float(ref_freq_mhz)])
@@ -459,7 +459,7 @@ def _expected_pa_variance(sigma_deg, comps, time_ms, sc_idx=-4.0, sc_screen="thi
 									  float(ref_freq_mhz), amp_key, **kw)
 	s = np.deg2rad(float(sigma_deg))
 	S2 = 0.25 * np.sinh(4.0 * s ** 2) * G
-	return float(np.rad2deg(np.rad2deg((1.0 - np.exp(-2.0 * S2)) / 4.0))), G
+	return float(np.rad2deg(np.rad2deg(S2))), G
 
 
 def _expected_pa_variance_basic(
