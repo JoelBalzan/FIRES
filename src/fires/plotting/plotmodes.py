@@ -482,7 +482,7 @@ def _median_percentiles(yvals, x, ndigits=3, atol=1e-12, rtol=1e-9, p_low=16, p_
 		if isinstance(v, (list, np.ndarray)) and len(v) > 0:
 			v_arr = np.asarray(v, dtype=float)
 			#print("med:", np.nanmedian(v_arr), "avg:", np.nanmean(v_arr), "min:", np.nanmin(v_arr), "max:", np.nanmax(v_arr))
-			med_vals.append(np.nanmedian(v_arr))
+			med_vals.append(_central(v_arr))
 			lower = np.nanpercentile(v_arr, p_low)
 			upper = np.nanpercentile(v_arr, p_high)
 			percentile_errs.append((lower, upper))
@@ -494,18 +494,32 @@ def _median_percentiles(yvals, x, ndigits=3, atol=1e-12, rtol=1e-9, p_low=16, p_
 
 
 # V(psi) settings of the analytic plot being drawn (set from plotparams by _plot_analytic)
-_PA_VAR = SimpleNamespace(min_n_psi=0, definition="circvar", warned_no_n_psi=False)
+_PA_VAR = SimpleNamespace(min_n_psi=0, definition="circvar", warned_no_n_psi=False, central="median")
+
+CENTRAL_STATS = ("median", "mean")
+
+
+def _central(vals):
+	"""Central value of a set of realisations: nanmedian or nanmean, per [analytical] central_stat."""
+	arr = np.asarray(vals, dtype=float)
+	if arr.size == 0 or not np.any(np.isfinite(arr)):
+		return np.nan
+	return float(np.nanmean(arr)) if _PA_VAR.central == "mean" else float(np.nanmedian(arr))
 
 
 @contextmanager
-def _pa_var_settings(min_n_psi=0, definition="circvar"):
-	"""Apply the [analytical] V(psi) settings while one analytic plot is drawn."""
+def _pa_var_settings(min_n_psi=0, definition="circvar", central="median"):
+	"""Apply the [analytical] V(psi) and central-statistic settings while one analytic plot is drawn."""
 	definition = str(definition or "circvar").strip().lower()
 	if definition not in PA_VAR_DEFINITIONS:
 		raise ValueError(f"pa_var_definition must be one of {PA_VAR_DEFINITIONS}, got {definition!r}")
+	central = str(central or "median").strip().lower()
+	if central not in CENTRAL_STATS:
+		raise ValueError(f"central_stat must be one of {CENTRAL_STATS}, got {central!r}")
 	saved = dict(vars(_PA_VAR))
 	_PA_VAR.min_n_psi = int(min_n_psi or 0)
 	_PA_VAR.definition = definition
+	_PA_VAR.central = central
 	_PA_VAR.warned_no_n_psi = False
 	try:
 		yield
@@ -586,7 +600,7 @@ def _x_percentiles_measured(frb_dict, x_measured: str, p_low=16, p_high=84,
 			x_med.append(np.nan); x_lo.append(np.nan); x_hi.append(np.nan)
 		else:
 			arr = np.asarray(vals, dtype=float)
-			x_med.append(np.nanmedian(arr))
+			x_med.append(_central(arr))
 			x_lo.append(np.nanpercentile(arr, p_low))
 			x_hi.append(np.nanpercentile(arr, p_high))
 	return (np.asarray(x_med, dtype=float),
@@ -1372,7 +1386,7 @@ def _first_float(v):
 
 
 def _median_or_nan(vals):
-	return np.nanmedian(vals) if vals else np.nan
+	return _central(vals) if vals else np.nan
 
 
 def _select_nearest(sorted_vals, desired_vals):
@@ -1662,7 +1676,7 @@ def plot_constant_param_lines(
 			y_accum = [[] for _ in range(x_sorted.size)]
 			for xi, yi in zip(inv, y_ordered):
 				y_accum[xi].append(yi)
-			y_sorted = np.array([np.nanmedian(v) if v else np.nan for v in y_accum], dtype=float)
+			y_sorted = np.array([_central(v) if v else np.nan for v in y_accum], dtype=float)
 		else:
 			y_sorted = y_ordered
 
@@ -1815,8 +1829,8 @@ def _bin_xy(x, y, nbins=15, strategy='equal-count'):
 		mask = (x >= edges[i]) & (x < edges[i+1])
 		if not np.any(mask):
 			continue
-		xb.append(np.nanmedian(x[mask]))
-		ymed.append(np.nanmedian(y[mask]))
+		xb.append(_central(x[mask]))
+		ymed.append(_central(y[mask]))
 		ylo.append(np.nanpercentile(y[mask], 16))
 		yhi.append(np.nanpercentile(y[mask], 84))
 	return np.asarray(xb), np.asarray(ymed), np.asarray(ylo), np.asarray(yhi)
@@ -2244,8 +2258,8 @@ def _constant_param_lines_from_dir(ax, data_dir, phase_window, freq_window):
 		vpsi_vals = []
 		lfrac_vals = []
 		for xv in subdict['xvals']:
-			vpsi_vals.append(np.nanmedian(_segment_values(measures.get(xv), 'Vpsi', phase_window, freq_window, keep_nan=True)))
-			lfrac_vals.append(np.nanmedian(_segment_values(measures.get(xv), 'Lfrac', phase_window, freq_window, keep_nan=True)))
+			vpsi_vals.append(_central(_segment_values(measures.get(xv), 'Vpsi', phase_window, freq_window, keep_nan=True)))
+			lfrac_vals.append(_central(_segment_values(measures.get(xv), 'Lfrac', phase_window, freq_window, keep_nan=True)))
 		param_data[param_val] = {'vpsi': vpsi_vals, 'lfrac': lfrac_vals}
 	param_symbol = param_map[param_name][0] if param_name in param_map else param_name
 	plot_constant_param_lines(ax, param_data, x_key='vpsi', y_key='lfrac', color='gray', alpha=0.5,
@@ -2466,6 +2480,7 @@ def _read_analytic_config(plot_config):
 		legend_loc=general('legend_loc', 'best'),
 		min_n_psi=int(analytical('min_n_psi', 0) or 0),
 		pa_var_definition=analytical('pa_var_definition', 'circvar'),
+		central_stat=analytical('central_stat', 'median'),
 	)
 
 
@@ -2480,7 +2495,7 @@ def _plot_analytic(plot_type, frb_dict, fname, out_dir, phase_window, freq_windo
 				   obs_data, obs_params, compare_windows, buffer_frac, plot_config):
 	"""Shared body of plot_pa_var and plot_lfrac."""
 	cfg = _read_analytic_config(plot_config)
-	with _pa_var_settings(cfg.min_n_psi, cfg.pa_var_definition):
+	with _pa_var_settings(cfg.min_n_psi, cfg.pa_var_definition, cfg.central_stat):
 		_draw_analytic(plot_type, cfg, normalise_sweep_result(frb_dict), fname, out_dir, phase_window,
 					   freq_window, gauss_file, sim_file, obs_data, obs_params, compare_windows, buffer_frac,
 					   plot_config)

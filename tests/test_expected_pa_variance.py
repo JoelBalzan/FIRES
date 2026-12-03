@@ -31,3 +31,13 @@ def test_expected_variance_scaling():
     assert v_sc < v10                                # scattering flattens psi(t) within a burst
     v_big, _ = _expected_pa_variance(89.0, _comp(N=2), t, freq_mhz=freq, n_draws=50)
     assert v_big <= (180 / np.pi) ** 2 / 4 + 1e-9   # circular variance saturates
+
+
+def test_central_stat_switch():
+    from fires.plotting import plotmodes as pm
+    y = {1.0: [1.0, 2.0, 9.0]}
+    with pm._pa_var_settings(central="median"):
+        assert pm._median_percentiles(y, [1.0])[0][0] == 2.0
+    with pm._pa_var_settings(central="mean"):
+        assert pm._median_percentiles(y, [1.0])[0][0] == 4.0
+    assert pm._PA_VAR.central == "median"
