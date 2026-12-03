@@ -424,6 +424,11 @@ def parse_fires_config(raw: Dict[str, Any]) -> FiresConfig:
         micro_raw = _require(comp, "microshots", where)
         scatter_raw = comp.get("microshot_scatter", {})
         amp_raw = _require(comp, "amplitude_distribution", where)
+        for _key, _meaning in (("t0_sigma_ms", "arrival times are drawn from the envelope (t0_ms, width_ms)"),
+                               ("width_sigma_ms", "widths are drawn uniformly in width_frac_low..width_frac_high")):
+            if float(scatter_raw.get(_key, 0.0) or 0.0) != 0.0:
+                warnings.warn(f"{where}.microshot_scatter.{_key} is deprecated and has no effect: {_meaning}",
+                              DeprecationWarning, stacklevel=2)
 
         amp_dist = AmplitudeDistribution(type=str(_require(amp_raw, "type", f"{where}.amplitude_distribution")).lower())
         if isinstance(amp_raw.get("powerlaw"), dict):

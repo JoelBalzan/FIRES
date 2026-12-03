@@ -207,23 +207,25 @@ def _master_to_internal(master_file, master_raw=None):
             mg_width_high=100.0 * float(comp.microshots.width_frac_high),
         )
         comp_list.append(cp)
-    scatter = components[0].microshot_scatter
+    # Per-component microshot spreads: each StdDevParams field holds one value per component
+    def _sd(attr):
+        return np.array([float(getattr(c.microshot_scatter, attr)) for c in components], dtype=float)
     sd_params = StdDevParams(
-        sd_t0=float(scatter.t0_sigma_ms),
-        sd_width=float(scatter.width_sigma_ms),
-        sd_A=float(scatter.amplitude_sigma),
-        sd_spec_idx=float(scatter.spectral_index_sigma),
-        sd_tau=float(scatter.tau_sigma_ms),
-        sd_DM=float(scatter.dm_sigma),
-        sd_RM=float(scatter.rm_sigma),
-        sd_PA=float(scatter.pa_sigma_deg),
-        sd_lfrac=float(scatter.lfrac_sigma),
-        sd_vfrac=float(scatter.vfrac_sigma),
-        sd_dPA=float(scatter.dpa_sigma),
-        sd_band_centre_mhz=float(scatter.band_centre_sigma),
-        sd_band_width_mhz=float(scatter.band_width_sigma),
+        sd_t0=_sd("t0_sigma_ms"),
+        sd_width=_sd("width_sigma_ms"),
+        sd_A=_sd("amplitude_sigma"),
+        sd_spec_idx=_sd("spectral_index_sigma"),
+        sd_tau=_sd("tau_sigma_ms"),
+        sd_DM=_sd("dm_sigma"),
+        sd_RM=_sd("rm_sigma"),
+        sd_PA=_sd("pa_sigma_deg"),
+        sd_lfrac=_sd("lfrac_sigma"),
+        sd_vfrac=_sd("vfrac_sigma"),
+        sd_dPA=_sd("dpa_sigma"),
+        sd_band_centre_mhz=_sd("band_centre_sigma"),
+        sd_band_width_mhz=_sd("band_width_sigma"),
     )
-    amp_sampling = _normalise_master_amp_sampling(components[0].amplitude_distribution)
+    amp_sampling = [_normalise_master_amp_sampling(c.amplitude_distribution) for c in components]
     sweep_mode = "none"
     sweep_spec = SweepSpec()
     sweep = master.analysis.sweep
@@ -398,8 +400,8 @@ def generate_frb(data, frb_id, out_dir, mode, seed, nseed, write, sim_file, gaus
                 gdict[key] = np.full(original_shape, value, dtype=float)
                 logging.info(f"Override applied: {key} = {value} (shape: {original_shape})")
             elif key in sd_dict:
-                sd_dict[key] = float(value)
-                logging.info(f"Override applied: {key} = {value} (std dev)")
+                sd_dict[key] = np.full(np.shape(np.atleast_1d(sd_dict[key])), float(value))
+                logging.info(f"Override applied: {key} = {value} (std dev, all components)")
             else:
                 raise ValueError(f"Override key '{key}' not found in gdict or sd_dict.")
     sweep_spec = master_sweep_spec

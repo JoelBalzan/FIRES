@@ -64,8 +64,6 @@ width_frac_low  = 0.05
 width_frac_high = 0.20
 
 [emission.components.microshot_scatter]
-t0_sigma_ms          = 0.0
-width_sigma_ms       = 0.0
 amplitude_sigma      = 0.0
 spectral_index_sigma = 0.0
 tau_sigma_ms         = 0.0

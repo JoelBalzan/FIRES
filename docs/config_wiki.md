@@ -276,12 +276,10 @@ Per-microshot width is drawn uniformly: `mg_width_i ~ Uniform(width * frac_low, 
 
 ## `[emission.components.microshot_scatter]`
 
-Per-microshot Gaussian scatter (standard deviation) around each component mean. A non-zero sigma causes the corresponding microshot parameter to be drawn from `N(mean, sigma)`.
+Per-microshot Gaussian scatter (standard deviation) around each component mean. A non-zero sigma causes the corresponding microshot parameter to be drawn from `N(mean, sigma)`. Each `[[emission.components]]` entry has its own `microshot_scatter` (and its own `amplitude_distribution`). An `sd` sweep, or a `--override-param` of a `sd_*` key, sets the value for every component. The former `t0_sigma_ms` and `width_sigma_ms` keys are deprecated and ignored (with a warning if non-zero): arrival times come from the envelope (`t0_ms`, `width_ms`) and widths from `width_frac_low`/`width_frac_high`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `t0_sigma_ms` | `0.0` | Scatter in microshot arrival time (ms). |
-| `width_sigma_ms` | `0.0` | Scatter in microshot FWHM (ms). |
 | `amplitude_sigma` | `0.0` | Scatter in microshot amplitude (Jy). Only used when `amplitude_distribution.type = "normal"`. |
 | `spectral_index_sigma` | `0.0` | Scatter in spectral index. |
 | `tau_sigma_ms` | `0.0` | Scatter in scattering timescale (ms). When > 0, each microshot gets its own `tau_i` and per-microshot scattering is applied individually instead of globally. |
@@ -301,7 +299,7 @@ When `analysis.sweep.mode = "mean"`, the micro-variance for the swept parameter 
 
 ## `[emission.components.amplitude_distribution]`
 
-Controls the sampling of microshot amplitudes. The power-law and uniform distributions are defined between two amplitudes in Jy; the normal and log-normal distributions are defined about the mean `amplitude_Jy`.
+Controls the sampling of microshot amplitudes, separately for each component. The power-law and uniform distributions are defined between two amplitudes in Jy; the normal and log-normal distributions are defined about the mean `amplitude_Jy`.
 
 | Key | Type | Description |
 |-----|------|-------------|

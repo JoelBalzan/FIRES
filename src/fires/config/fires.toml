@@ -142,8 +142,6 @@ width_frac_high = 0.20             # Upper bound of microshot FWHM as a fraction
 # ----------------------------------------------------------
 
 [emission.components.microshot_scatter]
-t0_sigma_ms          = 0.0   # Scatter in microshot arrival time (ms).
-width_sigma_ms       = 0.0   # Scatter in microshot FWHM (ms).
 amplitude_sigma      = 0.0   # Scatter in microshot amplitude (Jy). Only used when amplitude_distribution.type = "normal".
 spectral_index_sigma = 0.0   # Scatter in spectral index.
 tau_sigma_ms         = 0.0   # Scatter in scattering timescale (ms). When > 0, each microshot gets its own tau_i,

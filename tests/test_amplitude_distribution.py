@@ -72,3 +72,20 @@ def test_external_faraday_dispersion_is_burn_law():
     assert np.allclose(L, np.exp(-2 * 100.0 * lam2 ** 2))
     assert np.allclose(out[0], 1.0) and np.allclose(out[3], 0.1)
     assert np.allclose(np.arctan2(out[2], out[1]), np.arctan2(0.8, 0.6))   # PA unchanged
+
+
+def test_components_use_their_own_scatter_and_amplitudes():
+    from fires.core.genfns import _draw_microshots
+    sd = {k: np.array([0.0, 0.0]) for k in ('sd_A', 'sd_spec_idx', 'sd_tau', 'sd_PA', 'sd_DM', 'sd_RM',
+                                            'sd_lfrac', 'sd_vfrac', 'sd_dPA', 'sd_band_centre_mhz',
+                                            'sd_band_width_mhz')}
+    sd['sd_PA'] = np.array([1.0, 30.0])
+    amps = [{"dist": "powerlaw", "powerlaw_alpha": 3.0, "powerlaw_A_min": 1.0, "powerlaw_A_max": 2.0},
+            {"dist": "uniform", "uniform_A_min": 10.0, "uniform_A_max": 11.0}]
+    args = (0.0, 1.0, 1.0, 5.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    np.random.seed(0)
+    s0 = _draw_microshots(4000, *args, sd, amps, True, g=0)
+    s1 = _draw_microshots(4000, *args, sd, amps, True, g=1)
+    assert abs(np.std(s0['PA_i']) - 1.0) < 0.1 and abs(np.std(s1['PA_i']) - 30.0) < 2.0
+    assert s0['A_i'].min() >= 1.0 and s0['A_i'].max() <= 2.0
+    assert s1['A_i'].min() >= 10.0 and s1['A_i'].max() <= 11.0

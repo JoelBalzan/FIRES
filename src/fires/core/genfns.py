@@ -14,6 +14,7 @@
 #	--------------------------	Import modules	---------------------------
 
 
+import copy
 import functools
 import logging
 
@@ -187,7 +188,7 @@ def _disable_micro_variance_for_swept_base(sd_dict, xname):
 	arr = np.array(val, dtype=float, copy=True)
 	if arr.ndim == 0:
 		arr = np.array([arr], dtype=float)
-	arr[0] = 0.0
+	arr[:] = 0.0
 	new_sd_dict[var_key] = arr
 	return new_sd_dict
 
@@ -338,6 +339,19 @@ def _amplitude_bounds(dist, mean_amp, cfg):
 	return min(lo, hi), max(lo, hi)
 
 
+def _per_comp(value, g):
+	"""Component g's value of a per-component quantity (scalars and length-1 arrays apply to all)."""
+	arr = np.atleast_1d(np.asarray(value, dtype=float))
+	return float(arr[g] if arr.size > 1 else arr[0])
+
+
+def _amp_cfg(amp_sampling, g):
+	"""Component g's amplitude-distribution dict (a single dict applies to all components)."""
+	if isinstance(amp_sampling, (list, tuple)):
+		return amp_sampling[g] if len(amp_sampling) > 1 else amp_sampling[0]
+	return amp_sampling if isinstance(amp_sampling, dict) else {}
+
+
 def _draw_amplitudes(rng, n, mean_amp, sd_amp, amp_sampling):
 	"""n microshot amplitudes from the configured distribution, using a local Generator.
 
@@ -389,7 +403,7 @@ def _band_averaged_responses(widths_ms, tau_ms, sc_idx, sc_screen, freq_mhz, ref
 
 
 @functools.lru_cache(maxsize=256)
-def _pa_variance_geometric_factor(comps, time_key, sc_idx, sc_screen, freq_key, ref_freq_mhz, amp_key,
+def _pa_variance_geometric_factor(comps, time_key, sc_idx, sc_screen, freq_key, ref_freq_mhz,
 								  n_draws=200, n_width=11, oversample=4, frac=0.95, seed=12345):
 	"""
 	Geometric factor G of the expected within-burst PA variance (see _expected_pa_variance),
@@ -402,11 +416,11 @@ def _pa_variance_geometric_factor(comps, time_key, sc_idx, sc_screen, freq_key, 
 	the PA spread, so it is cached and shared by every point of a PA-spread sweep. The expectation
 	over the population is evaluated by drawing n_draws populations with a fixed local seed.
 
-	comps : tuple of (N, t0, width, w_lo_frac, w_hi_frac, tau, spec_idx, A_mean, A_sd) per component.
+	comps : tuple of (N, t0, width, w_lo_frac, w_hi_frac, tau, spec_idx, A_mean, A_sd, amp_key) per
+	component, amp_key being the component's amplitude-distribution settings as a sorted item tuple.
 	"""
 	t = np.asarray(time_key, dtype=float)
 	freq = np.asarray(freq_key, dtype=float)
-	amp_sampling = dict(amp_key)
 	nt = t.size
 	dt = float(t[1] - t[0])
 	dl = dt / oversample
@@ -415,7 +429,7 @@ def _pa_variance_geometric_factor(comps, time_key, sc_idx, sc_screen, freq_key, 
 	rng = np.random.default_rng(seed)
 
 	tables = []
-	for (N, t0, width, w_lo, w_hi, tau, spec_idx, A_mean, A_sd) in comps:
+	for (N, t0, width, w_lo, w_hi, tau, spec_idx, A_mean, A_sd, _amp) in comps:
 		wgrid = np.linspace(w_lo * width, w_hi * width, n_width) if w_hi > w_lo else np.array([w_lo * width])
 		H = _band_averaged_responses(wgrid, tau, sc_idx, sc_screen, freq, ref_freq_mhz, spec_idx, lag, dl)
 		tables.append((wgrid, H))
@@ -423,13 +437,13 @@ def _pa_variance_geometric_factor(comps, time_key, sc_idx, sc_screen, freq_key, 
 	vals = []
 	for _ in range(int(n_draws)):
 		Wt = np.zeros((0, nt))
-		for (N, t0, width, w_lo, w_hi, tau, spec_idx, A_mean, A_sd), (wgrid, H) in zip(comps, tables):
+		for (N, t0, width, w_lo, w_hi, tau, spec_idx, A_mean, A_sd, amp_key), (wgrid, H) in zip(comps, tables):
 			N = int(N)
 			if N <= 0:
 				continue
 			t_i = rng.normal(t0, width / GAUSSIAN_FWHM_FACTOR, N)
 			w_i = width * rng.uniform(w_lo, w_hi, N)
-			A_i = _draw_amplitudes(rng, N, A_mean, A_sd, amp_sampling)
+			A_i = _draw_amplitudes(rng, N, A_mean, A_sd, dict(amp_key))
 			if wgrid.size > 1:
 				j = np.clip(np.rint((w_i - wgrid[0]) / (wgrid[1] - wgrid[0])).astype(int), 0, wgrid.size - 1)
 			else:
@@ -458,12 +472,14 @@ def _expected_pa_variance(sigma_deg, comps, time_ms, sc_idx=-4.0, sc_screen="thi
 	"""
 	if freq_mhz is None:
 		freq_mhz = np.array([float(ref_freq_mhz)])
-	amp_key = tuple(sorted((k, v) for k, v in (amp_sampling or {"dist": "normal"}).items()
-						   if isinstance(v, (int, float, str, type(None)))))
-	comps = tuple(tuple(float(x) for x in c) for c in comps)
+	def key(cfg):
+		return tuple(sorted((k, v) for k, v in (cfg or {"dist": "normal"}).items()
+							if isinstance(v, (int, float, str, type(None)))))
+	comps = tuple(tuple(float(x) for x in c[:9]) + (key(_amp_cfg(amp_sampling, g) if len(c) < 10 else c[9]),)
+				  for g, c in enumerate(comps))
 	G = _pa_variance_geometric_factor(comps, tuple(np.asarray(time_ms, dtype=float)), float(sc_idx),
 									  str(sc_screen), tuple(np.asarray(freq_mhz, dtype=float)),
-									  float(ref_freq_mhz), amp_key, **kw)
+									  float(ref_freq_mhz), **kw)
 	s = np.deg2rad(float(sigma_deg))
 	S2 = 0.25 * np.sinh(4.0 * s ** 2) * G
 	return float(np.rad2deg(np.rad2deg(S2))), G
@@ -697,16 +713,18 @@ _SYNTH_CHUNK_ELEMENTS = 4_000_000
 
 def _draw_microshots(n_shots, t0, width, A, mg_width_low, mg_width_high, spec_idx, tau,
 					 PA, DM, RM, lfrac, vfrac, dPA, band_centre_mhz, band_width_mhz,
-					 sd_dict, amp_sampling, plot_multiple_frb):
+					 sd_dict, amp_sampling, plot_multiple_frb, g=0):
 	"""
-	Draw the per-microshot parameters of one emission component.
+	Draw the per-microshot parameters of emission component g, using that component's
+	microshot spreads (sd_dict values hold one entry per component) and amplitude distribution.
 
 	Draws are made shot by shot in a fixed order so that a given seed always yields the same
 	population (the order matches every earlier FIRES release). Returns a dict of 1-D arrays
 	keyed by MICROSHOT_PARAM_KEYS.
 	"""
 	normal = np.random.normal
-	sd = {k: sd_dict[k] for k in ('sd_A', 'sd_spec_idx', 'sd_tau', 'sd_PA', 'sd_DM', 'sd_RM',
+	amp_sampling = _amp_cfg(amp_sampling, g)
+	sd = {k: _per_comp(sd_dict[k], g) for k in ('sd_A', 'sd_spec_idx', 'sd_tau', 'sd_PA', 'sd_DM', 'sd_RM',
 								  'sd_lfrac', 'sd_vfrac', 'sd_dPA', 'sd_band_centre_mhz',
 								  'sd_band_width_mhz')}
 	sigma_t0 = width / GAUSSIAN_FWHM_FACTOR
@@ -842,7 +860,7 @@ def _apply_sweep_value(gdict, sd_dict, sweep_mode, xname, variation_parameter):
 		arr = np.array(sd_dict[var_key], copy=True)
 		if arr.ndim == 0:
 			arr = np.array([arr], dtype=float)
-		arr[0] = float(variation_parameter)
+		arr[:] = float(variation_parameter)   # every component (like a mean sweep)
 		sd_dict[var_key] = arr
 	elif sweep_mode == "mean":
 		if xname not in gdict:
@@ -873,15 +891,15 @@ def _apply_legacy_propagation(comp_dsps, tau, sd_tau, RM_global, RM_order, freq_
 		if not plot_multiple_frb:
 			logging.info("Applied external Faraday dispersion pre-scattering: sigma_RM=%.2f rad/m2", RM_sigma)
 
-	if sd_tau == 0:
-		for g_b, buf in enumerate(comp_dsps):
-			if float(tau[g_b]) > 0:
-				tau_cms = float(tau[g_b]) * (freq_mhz / ref_freq_mhz) ** sc_idx
-				comp_dsps[g_b] = scatter_dspec(buf, time_res_ms, tau_cms, screen=sc_screen,
-											   drm_dt=sc_drm_dt, freq_mhz=freq_mhz)
-				if not plot_multiple_frb:
-					logging.info("Applied component %d scattering with tau=%.2f ms at %.1f MHz (index=%.2f, screen=%s, dRM/dt_delay=%.3g rad/m2/ms)",
-								 g_b, float(tau[g_b]), ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt)
+	for g_b, buf in enumerate(comp_dsps):
+		# components whose microshots were scattered individually (sd_tau > 0) are skipped
+		if _per_comp(sd_tau, g_b) == 0 and float(tau[g_b]) > 0:
+			tau_cms = float(tau[g_b]) * (freq_mhz / ref_freq_mhz) ** sc_idx
+			comp_dsps[g_b] = scatter_dspec(buf, time_res_ms, tau_cms, screen=sc_screen,
+										   drm_dt=sc_drm_dt, freq_mhz=freq_mhz)
+			if not plot_multiple_frb:
+				logging.info("Applied component %d scattering with tau=%.2f ms at %.1f MHz (index=%.2f, screen=%s, dRM/dt_delay=%.3g rad/m2/ms)",
+							 g_b, float(tau[g_b]), ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt)
 
 
 def _measure_and_derotate_rm(dspec, freq_mhz, time_ms, intrinsic_width_bins, buffer_frac,
@@ -917,7 +935,7 @@ def _expected_pa_variances(A, width, tau, sd_PA, N_tot, mg_width_low, mg_width_h
 	lo_c = per(mg_width_low, 5.0) / 100.0
 	hi_c = per(mg_width_high, 20.0) / 100.0
 	si_c = per(spec_idx, 0.0)
-	comps = [(N_c[g], t0_c[g], width[g], lo_c[g], hi_c[g], tau[g], si_c[g], A[g], float(sd_A))
+	comps = [(N_c[g], t0_c[g], width[g], lo_c[g], hi_c[g], tau[g], si_c[g], A[g], _per_comp(sd_A, g))
 			 for g in range(ncomp)]
 	exp_V_PA_deg2, _ = _expected_pa_variance(
 		float(np.atleast_1d(sd_PA)[0]), comps, time_ms, sc_idx=sc_idx, sc_screen=sc_screen, freq_mhz=freq_mhz,
@@ -945,10 +963,10 @@ def _swept_params(gdict, sd_dict, sweep_mode, xname, variation_parameter):
 	sweep also zeroes the swept parameter's micro standard deviation, so only the mean changes.
 	"""
 	gdict = {
-		k: (dict(v) if isinstance(v, dict) else np.array(v, copy=True))
+		k: (copy.deepcopy(v) if isinstance(v, (dict, list, tuple)) else np.array(v, copy=True))
 		for k, v in gdict.items()
 	}
-	sd_dict = {k: np.array(v, copy=True) for k, v in sd_dict.items()}
+	sd_dict = {k: np.array(v, dtype=float, copy=True) for k, v in sd_dict.items()}
 	_apply_sweep_value(gdict, sd_dict, sweep_mode, xname, variation_parameter)
 	if sweep_mode == "mean":
 		sd_dict = _disable_micro_variance_for_swept_base(sd_dict, xname)
@@ -967,7 +985,7 @@ def _expected_from_params(gdict, sd_dict, time_ms, time_res_ms, print_result=Fal
 		gdict['A'], gdict['width'], gdict['tau'], sd_PA, N_tot, gdict['mg_width_low'], gdict['mg_width_high'],
 		time_ms, time_res_ms, plot_multiple_frb=not print_result,
 		N=gdict['N'], t0=gdict['t0'], spec_idx=gdict['spec_idx'],
-		sd_A=float(np.atleast_1d(sd_dict['sd_A'])[0]), amp_sampling=gdict.get('amp_sampling'),
+		sd_A=sd_dict['sd_A'], amp_sampling=gdict.get('amp_sampling'),
 		sc_idx=float(prop_dict.get('scattering_index', -4.0)), sc_screen=str(prop_dict.get('scattering_screen', 'thin')),
 		freq_mhz=freq_mhz, ref_freq_mhz=ref_freq_mhz)
 	return {'exp_var_PA': exp_detailed, 'exp_var_PA_basic': exp_basic}
@@ -1058,13 +1076,13 @@ def psn_dspec(
 		shots = _draw_microshots(
 			int(N[g]), t0[g], width[g], A[g], mg_width_low[g], mg_width_high[g], spec_idx[g], tau[g],
 			PA[g], DM[g], RM[g], lfrac[g], vfrac[g], dPA[g], band_centre_mhz[g], band_width_mhz[g],
-			sd_dict, amp_sampling, plot_multiple_frb,
+			sd_dict, amp_sampling, plot_multiple_frb, g=g,
 		)
 		for key in MICROSHOT_PARAM_KEYS:
 			all_params[key].extend(shots[key].tolist())
 		comp_dsps.append(_synthesise_microshots(
 			shots, freq_mhz, time_ms, time_res_ms, ref_freq_mhz, RM[g], band_width_mhz[g],
-			tau[g], sd_tau, sc_idx, sc_screen, sc_drm_dt,
+			tau[g], _per_comp(sd_tau, g), sc_idx, sc_screen, sc_drm_dt,
 		))
 
 	if isinstance(pa_swing, dict) and bool(pa_swing.get('enable', False)):

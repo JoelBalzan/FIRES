@@ -283,7 +283,7 @@ def apply_emission_overrides(gdict, sd_dict, param_overrides):
             gdict[key] = np.full(original_shape, value, dtype=float)
             logging.info(f"Override applied: {key} = {value} (shape: {original_shape})")
         elif key in sd_dict:
-            sd_dict[key] = float(value)
+            sd_dict[key] = np.full(np.shape(np.atleast_1d(sd_dict[key])), float(value))
             logging.info(f"Override applied: {key} = {value} (std dev)")
         else:
             raise ValueError(f"Override key '{key}' not found in gdict or sd_dict.")
