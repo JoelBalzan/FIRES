@@ -61,3 +61,14 @@ def test_schema_rejects_bad_bounds():
     with pytest.raises(ValueError):
         parse_fires_config(raw)
 
+
+def test_external_faraday_dispersion_is_burn_law():
+    from fires.core.rm import faraday_dispersion_dspec
+    f = np.linspace(800.0, 1000.0, 5)
+    d = np.zeros((4, 5, 3)); d[0] = 1.0; d[1] = 0.6; d[2] = 0.8; d[3] = 0.1
+    out = faraday_dispersion_dspec(d, f, 10.0)
+    lam2 = (299.792458 / f) ** 2
+    L = np.hypot(out[1], out[2])[:, 0]
+    assert np.allclose(L, np.exp(-2 * 100.0 * lam2 ** 2))
+    assert np.allclose(out[0], 1.0) and np.allclose(out[3], 0.1)
+    assert np.allclose(np.arctan2(out[2], out[1]), np.arctan2(0.8, 0.6))   # PA unchanged

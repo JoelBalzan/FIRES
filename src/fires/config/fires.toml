@@ -36,6 +36,7 @@ drm_dt = 0.0     # RM gradient with scattering delay (rad m^-2 per ms of delay).
 [propagation.rm]
 RM    = 0.0      # Global rotation measure (rad m^-2) applied to the full dynamic spectrum.
 order = "pre"    # When to apply RM: "pre" = before scattering, "post" = after scattering.
+sigma_RM = 0.0   # External Faraday dispersion (rad m^-2): Q+iU *= exp(-2 sigma_RM^2 lambda^4), applied with RM.
 
 [propagation.derotate]
 enable = true    # Auto-detect the RM (RM synthesis) after noise injection and de-rotate

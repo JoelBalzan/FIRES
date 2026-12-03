@@ -94,6 +94,7 @@ Global Faraday rotation applied to the full dynamic spectrum.
 |-----|------|---------|-------------|
 | `RM` | float | `0.0` | Global rotation measure (rad m^-2). Rotates the polarisation angle as `chi = chi0 + RM * (lambda^2 - lambda_ref^2)`. |
 | `order` | string | `"pre"` | When to apply RM relative to scattering: `"pre"` (before scattering convolution) or `"post"` (after scattering). |
+| `sigma_RM` | float | `0.0` | External Faraday dispersion (rad m^-2): a foreground screen of many unresolved cells with RM standard deviation `sigma_RM`, applied at the same stage as `RM` (`order`). Multiplies Q + iU in every channel by `exp(-2 sigma_RM^2 lambda^4)` (Burn 1966), with no dependence on the number of microshots. Contrast the per-microshot `rm_sigma`, which depolarises only down to ~N_eff^(-1/2) because a finite number of microshots overlap at any time. |
 
 **Where it flows:** Stored in `prop_dict["RM"]` and `prop_dict["order"]`. Applied in `psn_dspec()` (genfns.py:883-897) via `rm_correct_dspec()`.
 
@@ -126,6 +127,7 @@ Global Faraday rotation applied to the full dynamic spectrum.
 |-----|------|-------------|
 | `type` | string | `"rm"`. |
 | `RM` | float | — (required) | Rotation measure (rad m^-2). Rotates Q/U via `chi = chi0 - 2*RM*(lambda^2 - lambda_ref^2)`. |
+| `sigma_RM` | float | `0.0` | External Faraday dispersion of this screen (see `[propagation.rm]`). |
 
 **Example:** scatter → rotate → scatter → rotate:
 

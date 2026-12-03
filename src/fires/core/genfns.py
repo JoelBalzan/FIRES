@@ -23,7 +23,7 @@ from fires.core.dspec import (compute_segments, derotate_measured_rm, measure_rm
 							  scatter_dspec, stokes_consistency_diagnostics)
 from fires.core.efield import efield_from_mean_stokes
 from fires.core.noise import add_noise, correct_baseline, scale_dspec_to_target_snr
-from fires.core.rm import rm_correct_dspec
+from fires.core.rm import faraday_dispersion_dspec, rm_correct_dspec
 from fires.scint.lib_ScintillationMaker import simulate_scintillation
 from fires.utils.profiles import boxcar_width
 from fires.utils.utils import gaussian_model, speed_of_light_cgs
@@ -79,6 +79,9 @@ def apply_chain(dspec, chain_steps, freq_mhz, time_res_ms, ref_freq_mhz):
 			rm_val = float(step.get("RM", 0.0))
 			if rm_val != 0.0:
 				dspec = rm_correct_dspec(dspec, freq_mhz, -rm_val, ref_freq_mhz=ref_freq_mhz)
+			sig_rm = float(step.get("sigma_RM", 0.0) or 0.0)
+			if sig_rm > 0.0:
+				dspec = faraday_dispersion_dspec(dspec, freq_mhz, sig_rm)
 		else:
 			raise ValueError(f"Unknown chain step type '{stype}': choose 'scatter' or 'rm'")
 	return dspec
@@ -868,7 +871,7 @@ def _apply_sweep_value(gdict, sd_dict, sweep_mode, xname, variation_parameter):
 
 
 def _apply_legacy_propagation(comp_dsps, tau, sd_tau, RM_global, RM_order, freq_mhz, time_res_ms,
-							  ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt, plot_multiple_frb):
+							  ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt, plot_multiple_frb, RM_sigma=0.0):
 	"""
 	Without a propagation chain: global RM applied before scattering ('pre'), then each component
 	scattered with its own tau (only when the microshots are not individually scattered). Modifies
@@ -879,6 +882,11 @@ def _apply_legacy_propagation(comp_dsps, tau, sd_tau, RM_global, RM_order, freq_
 			comp_dsps[g_b] = rm_correct_dspec(comp_dsps[g_b], freq_mhz, -RM_global, ref_freq_mhz=ref_freq_mhz)
 		if not plot_multiple_frb:
 			logging.info("Applied global RM pre-scattering: RM=%.2f rad/m2 (ref=%.1f MHz)", RM_global, ref_freq_mhz)
+	if RM_sigma > 0.0 and RM_order == "pre":
+		for g_b in range(len(comp_dsps)):
+			comp_dsps[g_b] = faraday_dispersion_dspec(comp_dsps[g_b], freq_mhz, RM_sigma)
+		if not plot_multiple_frb:
+			logging.info("Applied external Faraday dispersion pre-scattering: sigma_RM=%.2f rad/m2", RM_sigma)
 
 	if sd_tau == 0:
 		for g_b, buf in enumerate(comp_dsps):
@@ -1088,6 +1096,7 @@ def psn_dspec(
 
 	RM_global = prop_dict['RM']
 	RM_order = prop_dict['order']
+	RM_sigma = float(prop_dict.get('RM_sigma', 0.0) or 0.0)
 	chain_steps = prop_dict.get('chain')  # ordered screen chain; None => legacy scattering/RM
 	derotate = bool(prop_dict.get('derotate', True))  # global auto-detect + derotation switch
 
@@ -1095,7 +1104,7 @@ def psn_dspec(
 	# scattering/rm sections: all screens are applied in the chain order below.
 	if chain_steps is None:
 		_apply_legacy_propagation(comp_dsps, tau, sd_tau, RM_global, RM_order, freq_mhz, time_res_ms,
-								  ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt, plot_multiple_frb)
+								  ref_freq_mhz, sc_idx, sc_screen, sc_drm_dt, plot_multiple_frb, RM_sigma=RM_sigma)
 
 	for buf in comp_dsps:
 		dspec += buf
@@ -1105,6 +1114,10 @@ def psn_dspec(
 			dspec = rm_correct_dspec(dspec, freq_mhz, -RM_global, ref_freq_mhz=ref_freq_mhz)
 			if not plot_multiple_frb:
 				logging.info("Applied global RM post-scattering: RM=%.2f rad/m2 (ref=%.1f MHz)", RM_global, ref_freq_mhz)
+		if RM_sigma > 0.0 and RM_order == "post":
+			dspec = faraday_dispersion_dspec(dspec, freq_mhz, RM_sigma)
+			if not plot_multiple_frb:
+				logging.info("Applied external Faraday dispersion post-scattering: sigma_RM=%.2f rad/m2", RM_sigma)
 	else:
 		# Test mode: apply the ordered chain of scattering/RM screens to the sum.
 		dspec = apply_chain(dspec, chain_steps, freq_mhz, time_res_ms, ref_freq_mhz)

@@ -72,3 +72,19 @@ def rm_correct_dspec(dspec, freq_mhz, rm0, ref_freq_mhz=None):
     new[1] = Q * c[:, None] - U * s[:, None]
     new[2] = U * c[:, None] + Q * s[:, None]
     return new
+
+
+def faraday_dispersion_dspec(dspec, freq_mhz, sigma_rm):
+    """
+    External Faraday dispersion (Burn 1966): a foreground screen of many unresolved cells whose
+    RMs scatter with standard deviation sigma_rm (rad m^-2) multiplies Q + iU in each channel by
+    exp(-2 sigma_rm^2 lambda^4). I and V are unchanged. Returns a new array.
+    """
+    dspec = np.array(dspec, dtype=float, copy=True)
+    if not sigma_rm:
+        return dspec
+    lam2 = (299.792458 / np.asarray(freq_mhz, dtype=float)) ** 2
+    damp = np.exp(-2.0 * float(sigma_rm) ** 2 * lam2 ** 2)[:, None]
+    dspec[1] *= damp
+    dspec[2] *= damp
+    return dspec

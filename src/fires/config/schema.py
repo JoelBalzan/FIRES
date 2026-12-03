@@ -38,6 +38,7 @@ class Scattering:
 class RM:
     RM: float
     order: str
+    sigma_RM: float = 0.0  # external Faraday dispersion (rad m^-2): Q+iU *= exp(-2 sigma_RM^2 lambda^4)
 
 ### DEROTATE ###
 @dataclass
@@ -53,6 +54,7 @@ class ChainStep:
     tau_ms: Optional[float] = None
     RM: Optional[float] = None
     drm_dt: Optional[float] = 0.0
+    sigma_RM: Optional[float] = 0.0
 
 @dataclass
 class Chain:
@@ -334,6 +336,7 @@ def _parse_chain(prop_raw: Dict[str, Any]) -> Optional[Chain]:
             steps.append(ChainStep(
                 type="rm",
                 RM=float(_require(stp, "RM", where)),
+                sigma_RM=float(stp.get("sigma_RM", 0.0)),
             ))
         else:
             raise ValueError(f"'{where}' has unknown type '{stype}': choose 'scatter' or 'rm'")
@@ -395,6 +398,7 @@ def parse_fires_config(raw: Dict[str, Any]) -> FiresConfig:
         RM=RM(
             RM=float(_require(rm_raw, "RM", "propagation.rm")),
             order=str(_require(rm_raw, "order", "propagation.rm")),
+            sigma_RM=float(rm_raw.get("sigma_RM", 0.0)),
         ),
         scintillation=Scintillation(
             enable=_as_bool(scint_raw.get("enable", True), default=True),

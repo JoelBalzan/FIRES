@@ -144,6 +144,7 @@ def _chain_to_internal(chain):
             steps.append({
                 "type": "rm",
                 "RM": float(s.RM),
+                "sigma_RM": float(getattr(s, "sigma_RM", 0.0) or 0.0),
             })
         else:
             raise ValueError(f"Unknown chain step type '{stype}': choose 'scatter' or 'rm'")
@@ -169,6 +170,7 @@ def _master_to_internal(master_file, master_raw=None):
         "scattering_drm_dt": float(getattr(master.propagation.scattering, "drm_dt", 0.0) or 0.0),
         "RM": float(master.propagation.RM.RM),
         "order": str(master.propagation.RM.order),
+        "RM_sigma": float(getattr(master.propagation.RM, "sigma_RM", 0.0) or 0.0),
         "chain": _chain_to_internal(master.propagation.chain),
         "derotate": bool(master.propagation.derotate.enable),
     }
