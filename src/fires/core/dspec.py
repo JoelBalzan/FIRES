@@ -1,7 +1,6 @@
 import logging
 
 import numpy as np
-from scipy.stats import circvar
 
 from fires.utils.profiles import (boxcar_width, make_onpulse_mask,
 									on_off_pulse_masks_from_profile)
@@ -208,11 +207,21 @@ def compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=0.1, sk
 
 
 def pa_variance_deg2(phits):
-	valid = np.isfinite(phits)
-	if not np.any(valid):
+	"""
+	PA variance V(psi) in deg^2 of the finite PA samples (psi in radians):
+
+		V(psi) = (180/pi)^2 (1 - R) / 4,   R = |<exp(2i psi)>|
+
+	i.e. the circular variance 1 - R of the doubled angles 2 psi (PA is defined modulo 180 deg),
+	divided by 4. For a small spread it is about half the linear variance (sigma^2 / 2), and it
+	is capped at (180/pi)^2 / 4 = 821 deg^2 for uniformly random PAs. NaN if no sample is finite.
+	Computed directly (identical to SciPy >= 1.8 circvar), so it does not depend on the SciPy
+	version.
+	"""
+	r = pa_resultant_length(phits)
+	if not np.isfinite(r):
 		return np.nan
-	pa_var = circvar(2.0 * phits[valid], low=-np.pi, high=np.pi) / 4.0
-	return (180/np.pi)**2 * pa_var
+	return (180 / np.pi) ** 2 * (1.0 - r) / 4.0
 
 
 def pa_resultant_length(phits):
@@ -221,10 +230,14 @@ def pa_resultant_length(phits):
 	there are none. It uses the same samples as pa_variance_deg2, so -ln(R2)/2 (the wrapped-normal
 	PA variance in rad^2) can be computed from stored results.
 	"""
+	phits = np.asarray(phits, dtype=float)
 	valid = np.isfinite(phits)
 	if not np.any(valid):
 		return np.nan
-	return float(np.abs(np.mean(np.exp(2j * phits[valid]))))
+	two_psi = 2.0 * phits[valid]
+	# Same arithmetic as scipy.stats.circvar (mean sine and cosine), so V(psi) matches it bit for bit
+	r = (np.mean(np.sin(two_psi)) ** 2. + np.mean(np.cos(two_psi)) ** 2.) ** 0.5
+	return float(min(r, 1.0))  # rounding can push R slightly above 1
 
 
 def format_global_stats(global_stats):

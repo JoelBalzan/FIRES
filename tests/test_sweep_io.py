@@ -146,3 +146,23 @@ def test_r2_matches_vpsi():
     # scipy's circvar is 1 - R, so Vpsi and R2 carry the same information
     assert np.isclose(pa_variance_deg2(psi), np.rad2deg(1.0) ** 2 * (1.0 - r2) / 4.0)
     assert np.isnan(pa_resultant_length(np.full(3, np.nan)))
+
+
+def test_pa_variance_deg2_definition():
+    from scipy.stats import circvar
+    from fires.core.dspec import pa_variance_deg2
+    rng = np.random.default_rng(7)
+    deg2 = (180 / np.pi) ** 2
+    for spread in (0.05, 0.4, 1.5, 10.0):
+        psi = rng.normal(0.3, spread, 300)
+        psi = (psi + np.pi / 2) % np.pi - np.pi / 2
+        psi[::11] = np.nan
+        finite = psi[np.isfinite(psi)]
+        assert pa_variance_deg2(psi) == deg2 * circvar(2 * finite, low=-np.pi, high=np.pi) / 4
+    # Small Gaussian spread: about half the linear variance
+    sigma = np.deg2rad(5.0)
+    psi = rng.normal(0.0, sigma, 200_000)
+    assert np.isclose(pa_variance_deg2(psi), np.rad2deg(sigma) ** 2 / 2, rtol=0.02)
+    # Uniform PAs reach the cap of (180/pi)^2 / 4 = 821 deg^2
+    assert np.isclose(pa_variance_deg2(rng.uniform(-np.pi / 2, np.pi / 2, 200_000)), deg2 / 4, rtol=0.01)
+    assert np.isnan(pa_variance_deg2(np.full(4, np.nan)))
