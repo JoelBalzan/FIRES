@@ -35,17 +35,6 @@ _AMP_DIST_LOGGED = False
 
 #    --------------------------	Functions ---------------------------
 
-def _apply_faraday_rotation(pol_angle_arr, RM, freq_mhz, ref_freq_mhz):
-	"""
-	Return polarisation angle (radians) after Faraday rotation, using ref_freq_mhz
-	as the zero-rotation reference: chi = chi0 + RM * (lambda^2 - lambda_ref^2).
-	"""
-	chi0 = np.deg2rad(pol_angle_arr)
-	lambda_sq = (speed_of_light_cgs * 1.0e-8 / np.asarray(freq_mhz, dtype=float)) ** 2
-	lambda_ref_sq = (speed_of_light_cgs * 1.0e-8 / float(ref_freq_mhz)) ** 2
-	return chi0 + RM * (lambda_sq - lambda_ref_sq)
-
-
 def apply_chain(dspec, chain_steps, freq_mhz, time_res_ms, ref_freq_mhz):
 	"""
 	Apply an ordered list of propagation screens (scatter + RM) sequentially.
@@ -779,10 +768,9 @@ def _synthesise_microshots(shots, freq_mhz, time_ms, time_res_ms, ref_freq_mhz, 
 		return out
 
 	amp = _shot_spectra(shots, freq_mhz, ref_freq_mhz, band_width_mhz)  # (nf, n)
-	# Faraday angle per (channel, shot): mean RM about ref_freq plus per-shot RM scatter (Burn law)
+	# Faraday angle per (channel, shot): each shot's own RM about lambda = 0 (the spread gives Burn-type dispersion)
 	lambda_sq = (speed_of_light_cgs * 1.0e-8 / freq_mhz) ** 2
-	lambda_ref_sq = (speed_of_light_cgs * 1.0e-8 / float(ref_freq_mhz)) ** 2
-	phi = (RM_mean * (lambda_sq - lambda_ref_sq))[:, None] + lambda_sq[:, None] * (shots['RM_i'] - RM_mean)[None, :]
+	phi = lambda_sq[:, None] * shots['RM_i'][None, :]   # Faraday angle RM_i lambda^2 (PA_i is the PA at lambda = 0)
 	amp_c, amp_s = amp * np.cos(2 * phi), amp * np.sin(2 * phi)
 
 	chunk = max(1, _SYNTH_CHUNK_ELEMENTS // max(nt, 1))
@@ -816,10 +804,7 @@ def _synthesise_microshots_per_shot(shots, tau_eff, freq_mhz, time_ms, time_res_
 			I_ft = _roll_rows(I_ft, shifts)
 
 		pol_angle_arr = shots['PA_i'][i] + (time_ms - t0_i) * shots['dPA_i'][i]
-		faraday_angles = _apply_faraday_rotation(pol_angle_arr[None, :], RM_mean, freq_mhz[:, None], ref_freq_mhz)
-		rm_scatter = shots['RM_i'][i] - RM_mean
-		if rm_scatter != 0.0:
-			faraday_angles += rm_scatter * lambda_sq
+		faraday_angles = np.deg2rad(pol_angle_arr)[None, :] + shots['RM_i'][i] * lambda_sq
 
 		lfrac_i = shots['lfrac_i'][i]
 		shot = np.stack([I_ft,

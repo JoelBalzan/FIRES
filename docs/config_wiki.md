@@ -243,8 +243,8 @@ Each component is a Gaussian envelope containing a population of microshots. Mul
 | `spectral_index` | float | Power-law spectral index: `I_i(nu) = A_i * (nu / nu_ref)^spectral_index`. Applied per microshot. |
 | `tau_ms` | float | Scattering timescale (ms) at `reference_freq_MHz`. Behaviour depends on `tau_sigma_ms` in `microshot_scatter`: if `tau_sigma_ms = 0`, this single tau is convolved with the full dspec after microshot summing; if `tau_sigma_ms > 0`, each microshot gets its own `tau_i` and is scattered individually before summing. |
 | `dm` | float | Dispersion measure (pc cm^-3). Produces frequency-dependent time delays: `Delta_t(DM, nu) = 4.15 ms * DM * (nu^-2 - nu_ref^-2)`. |
-| `rm` | float | Per-microshot rotation measure (rad m^-2). Applied to individual microshot polarisation angles with a reference-frequency offset: `chi_i = chi0 + RM_i * (lambda^2 - lambda_ref^2)`. When combined with `rm_sigma > 0`, this drives Burn-law depolarisation across the microshot population. |
-| `pa_deg` | float | Mean polarisation position angle (deg). Per-microshot `PA_i ~ N(pa_deg, pa_sigma_deg)`. |
+| `rm` | float | Per-microshot rotation measure (rad m^-2). Applied to individual microshot polarisation angles about lambda = 0: `chi_i = PA_i + RM_i * lambda^2`, so `pa_deg` is the mean PA at lambda = 0 (infinite frequency). When combined with `rm_sigma > 0`, this drives Burn-law depolarisation across the microshot population. |
+| `pa_deg` | float | Mean intrinsic polarisation position angle (deg) at lambda = 0, before Faraday rotation. Per-microshot `PA_i ~ N(pa_deg, pa_sigma_deg)`. |
 | `lfrac` | float | Desired linear polarisation fraction `L/I`. Together with `vfrac`, defines the polarisation state on the Poincaré sphere. The pair is rescaled to ensure `sqrt(L^2 + V^2) <= I^2`. |
 | `vfrac` | float | Desired circular polarisation fraction `V/I`. Negative = left-hand circular (IEEE convention). |
 | `dpa_deg_per_ms` | float | Intra-microshot PA sweep rate (deg/ms). Adds a linear time-dependent PA ramp across each microshot: `PA_i(t) = PA_i + dPA_i * (t - t0_i)`. |
