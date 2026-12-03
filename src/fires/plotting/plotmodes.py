@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import warnings
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import matplotlib.cm as cm
@@ -490,16 +491,49 @@ def _median_percentiles(yvals, x, ndigits=3, atol=1e-12, rtol=1e-9, p_low=16, p_
 	return med_vals, percentile_errs
 
 
+# V(psi) settings of the analytic plot being drawn (set from plotparams by _plot_analytic)
+_PA_VAR = SimpleNamespace(min_n_psi=0, warned_no_n_psi=False)
+
+
+@contextmanager
+def _pa_var_settings(min_n_psi=0):
+	"""Apply the [analytical] V(psi) settings while one analytic plot is drawn."""
+	saved = dict(vars(_PA_VAR))
+	_PA_VAR.min_n_psi = int(min_n_psi or 0)
+	_PA_VAR.warned_no_n_psi = False
+	try:
+		yield
+	finally:
+		vars(_PA_VAR).update(saved)
+
+
+def _apply_min_n_psi(vals, measures_x, phase_key, freq_key):
+	"""Set to NaN the V(psi) of realisations with fewer than min_n_psi PA samples (files without n_psi pass)."""
+	if _PA_VAR.min_n_psi <= 0 or vals.size == 0:
+		return vals
+	n_psi = measure_values(measures_x, "n_psi", phase_key, freq_key)
+	if n_psi.size != vals.size or not np.any(np.isfinite(n_psi)):
+		if not _PA_VAR.warned_no_n_psi:
+			logging.info("min_n_psi = %d ignored for data without stored n_psi (older sweep files)", _PA_VAR.min_n_psi)
+			_PA_VAR.warned_no_n_psi = True
+		return vals
+	vals = vals.copy()
+	vals[np.isfinite(n_psi) & (n_psi < _PA_VAR.min_n_psi)] = np.nan
+	return vals
+
+
 def _segment_values(measures_x, quantity, phase_window, freq_window, keep_nan=False):
 	"""
 	Values of a measured quantity across the realisations at one sweep step (measures[x] of a
-	sweep dict, see fires.utils.sweep_io).
+	sweep dict, see fires.utils.sweep_io). V(psi) values follow the [analytical] min_n_psi setting.
 
 	By default only finite values are returned. With keep_nan=True every realisation keeps its slot
 	(NaN where undefined), so the list stays aligned with per-realisation weights such as V_params.
 	"""
 	phase_key, freq_key = _canonical_window_keys(phase_window, freq_window)
 	vals = measure_values(measures_x, quantity, phase_key, freq_key)
+	if quantity == "Vpsi":
+		vals = _apply_min_n_psi(vals, measures_x, phase_key, freq_key)
 	return list(vals) if keep_nan else list(vals[np.isfinite(vals)])
 
 
@@ -2395,6 +2429,7 @@ def _read_analytic_config(plot_config):
 		extension=general('extension', 'pdf'),
 		legend=general('legend', True),
 		legend_loc=general('legend_loc', 'best'),
+		min_n_psi=int(analytical('min_n_psi', 0) or 0),
 	)
 
 
@@ -2408,9 +2443,17 @@ _ANALYTIC_PLOTS = {
 def _plot_analytic(plot_type, frb_dict, fname, out_dir, phase_window, freq_window, gauss_file, sim_file,
 				   obs_data, obs_params, compare_windows, buffer_frac, plot_config):
 	"""Shared body of plot_pa_var and plot_lfrac."""
-	spec = _ANALYTIC_PLOTS[plot_type]
 	cfg = _read_analytic_config(plot_config)
-	frb_dict = normalise_sweep_result(frb_dict)  # accepts version-1 sweep dicts as well
+	with _pa_var_settings(cfg.min_n_psi):
+		_draw_analytic(plot_type, cfg, normalise_sweep_result(frb_dict), fname, out_dir, phase_window,
+					   freq_window, gauss_file, sim_file, obs_data, obs_params, compare_windows, buffer_frac,
+					   plot_config)
+
+
+def _draw_analytic(plot_type, cfg, frb_dict, fname, out_dir, phase_window, freq_window, gauss_file, sim_file,
+				   obs_data, obs_params, compare_windows, buffer_frac, plot_config):
+	"""Draw (and show/save) one pa_var or l_frac figure with the settings cfg."""
+	spec = _ANALYTIC_PLOTS[plot_type]
 	yname = spec['yname']
 	figsize = cfg.figsize if cfg.figsize is not None else pub_figsize(ncol=get_pub_col())
 

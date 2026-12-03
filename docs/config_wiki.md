@@ -429,6 +429,17 @@ fold_seed = (current_seed * nfold + i) if current_seed is not None else None
 
 ---
 
+## V(ψ) settings in `plotparams.toml` (`[analytical]`)
+
+These keys belong to the plotting config, not `fires.toml`. They change how the pa_var and l_frac
+plots use the measured PA variance V(ψ) of each realisation.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `min_n_psi` | int | `0` | Treat a realisation's V(ψ) as undefined (NaN) when fewer than `min_n_psi` PA samples went into it, before medians and percentiles are taken. NaN values keep their slot, so weights such as `meas_var_PA_i` stay paired with the right realisation. Applies wherever V(ψ) is plotted (y axis, `x_measured = "Vpsi"`, equal-value lines). Sweep files from before n_psi was recorded are not filtered (logged once). `0` disables the cut. |
+
+---
+
 ## Parameter Override System (CLI)
 
 In addition to the TOML config, parameters can be overridden at runtime via `--override-param`:
