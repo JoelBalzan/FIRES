@@ -208,34 +208,33 @@ def compute_segments(dspec, freq_mhz, time_ms, dspec_params, buffer_frac=0.1, sk
 
 def pa_variance_deg2(phits):
 	"""
-	PA variance V(psi) in deg^2 of the finite PA samples (psi in radians):
+	PA variance V(psi) in deg^2 of the finite PA samples (psi in radians): the circular variance
 
-		V(psi) = (180/pi)^2 (1 - R) / 4,   R = |<exp(2i psi)>|
+		V(psi) = -(1/2) ln(R) (180/pi)^2,   R = |<exp(2i psi)>|
 
-	i.e. the circular variance 1 - R of the doubled angles 2 psi (PA is defined modulo 180 deg),
-	divided by 4. For a small spread it is about half the linear variance (sigma^2 / 2), and it
-	is capped at (180/pi)^2 / 4 = 821 deg^2 for uniformly random PAs. NaN if no sample is finite.
-	Computed directly (identical to SciPy >= 1.8 circvar), so it does not depend on the SciPy
-	version.
+	Doubling the angles makes it wrap-safe (PA is defined modulo 180 deg). For wrapped-normal PAs
+	with standard deviation sigma it equals sigma^2 exactly (R = exp(-2 sigma^2)), so for a small
+	spread it matches the linear variance. It has no upper cap: it is +inf when R = 0 (e.g. PAs
+	evenly spread over 180 deg). NaN if no sample is finite.
 	"""
 	r = pa_resultant_length(phits)
 	if not np.isfinite(r):
 		return np.nan
-	return (180 / np.pi) ** 2 * (1.0 - r) / 4.0
+	if r <= 0.0:
+		return np.inf
+	return (180 / np.pi) ** 2 * (-0.5 * np.log(r))
 
 
 def pa_resultant_length(phits):
 	"""
 	Mean resultant length R2 = |<exp(2i psi)>| of the finite PA samples (psi in radians), NaN if
-	there are none. It uses the same samples as pa_variance_deg2, so -ln(R2)/2 (the wrapped-normal
-	PA variance in rad^2) can be computed from stored results.
+	there are none. pa_variance_deg2 is -ln(R2)/2 of the same samples (rad^2, given in deg^2).
 	"""
 	phits = np.asarray(phits, dtype=float)
 	valid = np.isfinite(phits)
 	if not np.any(valid):
 		return np.nan
 	two_psi = 2.0 * phits[valid]
-	# Same arithmetic as scipy.stats.circvar (mean sine and cosine), so V(psi) matches it bit for bit
 	r = (np.mean(np.sin(two_psi)) ** 2. + np.mean(np.cos(two_psi)) ** 2.) ** 0.5
 	return float(min(r, 1.0))  # rounding can push R slightly above 1
 

@@ -1,19 +1,19 @@
 """
 Sweep results: what a parameter sweep records, how it is stored on disk, and how it is read back.
 
-On disk (fires-sweep format_version 3) a sweep is one ``.npz`` written with
+On disk (fires-sweep format_version 4) a sweep is one ``.npz`` written with
 np.savez_compressed. It opens with ``np.load(path, allow_pickle=False)`` and needs no FIRES
 import. Arrays are stacked over the nx sweep values and padded to the largest realisation
 count nr; rows at or past ``n_real[i]`` are padding (NaN, or -1 for integers)::
 
-    format, format_version      "fires-sweep", 3
+    format, format_version      "fires-sweep", 4
     xname, sweep_mode, plot_mode swept parameter, "mean" | "sd", plot-mode name
     xvals (nx,), n_real (nx,)   sweep values and realisations per value
     windows (nw,)               "first", "last", "1q", "2q", "3q", "4q", "all"
                                 (phase "total" is not stored; readers fill it from freq "all")
-    quantities (nq,)            "Vpsi" (PA variance, deg^2), "Lfrac", "Vfrac",
+    quantities (nq,)            "Vpsi" (PA variance -(1/2) ln(R2) in deg^2), "Lfrac", "Vfrac",
                                 "n_psi" (PA samples behind Vpsi), "R2" (|<exp(2i psi)>| over
-                                the same samples, so -ln(R2)/2 can be formed later)
+                                the same samples)
     measures (nx, nr, nw, nq)   per-realisation measurements
     onpulse_bins (nx, nr, 2)    on-pulse window (time bins) of each realisation
     seeds (nx, nr), snrs (nx, nr)
@@ -24,7 +24,7 @@ count nr; rows at or past ``n_real[i]`` are padding (NaN, or -1 for integers)::
     dspec_json                  the dspecParams fields as JSON (arrays as lists)
     run_info_json               provenance: FIRES version, git commit, time, emission model,
                                 nfold, target S/N, sefd, baseline_correct, nseed, seed,
-                                logstep, param_overrides, config
+                                logstep, param_overrides, config, pa_var_definition
 
 In memory (what generate_frb returns and ``load_sweep`` gives back, layout version 2) a sweep
 is a dict keyed by sweep value::
@@ -40,10 +40,16 @@ is a dict keyed by sweep value::
 ``load_sweep`` also reads the pickles of earlier FIRES versions (layout 1: lists of
 compute_segments dicts; layout 2: the in-memory dict above) without importing the classes
 they reference, including the paper-era dspecParams without prop_dict.
+
+V(psi) definition: files written before format 4 (all pickles, format-3 .npz) store
+Vpsi = (180/pi)^2 (1 - R)/4. ``load_sweep`` converts them once to the current
+Vpsi = -(1/2) ln(R) (180/pi)^2 (exactly: from the stored R2, otherwise via
+R = 1 - 4 Vpsi (pi/180)^2) and marks the result with run_info["pa_var_definition"].
 """
 
 from __future__ import annotations
 
+import copy
 import datetime
 import json
 import os
@@ -55,7 +61,11 @@ import numpy as np
 
 SWEEP_FORMAT = "fires-sweep"
 SWEEP_FORMAT_VERSION = 2   # in-memory layout
-NPZ_FORMAT_VERSION = 3     # on-disk .npz
+NPZ_FORMAT_VERSION = 4     # on-disk .npz (4: Vpsi = -ln(R)/2; 3: Vpsi = (1 - R)/4, converted on load)
+READABLE_NPZ_VERSIONS = (3, 4)
+# run_info marker of the current V(psi) definition, -(1/2) ln(R) (180/pi)^2. Sweeps without it
+# store the older (1 - R)/4 (180/pi)^2 and are converted by load_sweep.
+PA_VAR_DEFINITION = "neg_half_ln_R"
 
 PHASE_KEYS = ("first", "last", "total")
 FREQ_KEYS = ("1q", "2q", "3q", "4q", "all")
@@ -170,7 +180,8 @@ def build_sweep_result(xname, xvals, sweep_mode, results, exp_vars, dspec_params
 		"seeds": {v: np.asarray(seeds[v], dtype=int) for v in xvals},
 		"dspec_params": dspec_params,
 		"plot_mode": plot_mode_name,
-		"run_info": run_info,
+		# Fresh measurements always use the current V(psi) definition
+		"run_info": {**(run_info or {}), "pa_var_definition": PA_VAR_DEFINITION},
 	}
 
 
@@ -271,6 +282,60 @@ def measure_values(measures_x, quantity, phase_key, freq_key):
 		n = len(measures_x.get("onpulse_bins", ()))
 		return np.full(n, np.nan)
 	return np.asarray(col, dtype=float)
+
+
+# --------------------------------------------------------------------------- V(psi) definition
+
+_RAD2_TO_DEG2 = (180.0 / np.pi) ** 2
+
+
+def vpsi_from_r(r):
+	"""Current V(psi) in deg^2 from the resultant length R = |<exp(2i psi)>| (inf at R = 0)."""
+	r = np.asarray(r, dtype=float)
+	with np.errstate(divide="ignore", invalid="ignore"):
+		return _RAD2_TO_DEG2 * -0.5 * np.log(r)
+
+
+def r_from_legacy_vpsi(vpsi):
+	"""R from an older V(psi) = (180/pi)^2 (1 - R)/4 in deg^2 (exact inverse, clipped to [0, 1])."""
+	return np.clip(1.0 - 4.0 * np.asarray(vpsi, dtype=float) / _RAD2_TO_DEG2, 0.0, 1.0)
+
+
+def convert_legacy_vpsi(result):
+	"""
+	Convert the Vpsi columns of a sweep (or multi-run dict of sweeps) from the older
+	(1 - R)/4 definition to -(1/2) ln(R), in place, and return it. Uses the stored R2 where it
+	is finite and the exact inverse of the old definition otherwise. A sweep already marked
+	with run_info["pa_var_definition"] == PA_VAR_DEFINITION is left alone, so it is safe to call
+	more than once.
+	"""
+	if not isinstance(result, dict):
+		return result
+	if not is_sweep_result(result):
+		if result and all(is_sweep_result(v) for v in result.values()):
+			for v in result.values():
+				convert_legacy_vpsi(v)
+		return result
+	run_info = result.get("run_info")
+	if not isinstance(run_info, dict):
+		run_info = {}
+		result["run_info"] = run_info
+	if run_info.get("pa_var_definition") == PA_VAR_DEFINITION:
+		return result
+	for m in (result.get("measures") or {}).values():
+		if not isinstance(m, dict):
+			continue
+		for group in ("phase", "freq"):
+			for win in (m.get(group) or {}).values():
+				if not isinstance(win, dict) or "Vpsi" not in win:
+					continue
+				vpsi = np.asarray(win["Vpsi"], dtype=float)
+				r2 = np.asarray(win.get("R2", np.full(vpsi.shape, np.nan)), dtype=float)
+				r = np.where(np.isfinite(r2), r2, r_from_legacy_vpsi(vpsi))
+				win["Vpsi"] = np.where(np.isfinite(vpsi) | np.isfinite(r2), vpsi_from_r(r), np.nan)
+	run_info["pa_var_definition"] = PA_VAR_DEFINITION
+	run_info["pa_var_converted_from"] = "(1 - R)/4"
+	return result
 
 
 # --------------------------------------------------------------------------- merging
@@ -428,8 +493,13 @@ def sweep_npz_path(path):
 
 
 def write_sweep_npz(result, path):
-	"""Write an in-memory sweep dict (any layout) to ``path`` as a format-3 .npz; returns the path."""
+	"""
+	Write an in-memory sweep dict (any layout) to ``path`` as a format-4 .npz; returns the path.
+	A sweep without the current V(psi) run_info marker is converted first (on a copy).
+	"""
 	r = normalise_sweep_result(result)
+	if (r.get("run_info") or {}).get("pa_var_definition") != PA_VAR_DEFINITION:
+		r = convert_legacy_vpsi(copy.deepcopy(r))
 	xvals = np.asarray(r["xvals"], dtype=float)
 	nx = xvals.size
 	n_real = np.array([len(r["snrs"].get(v, ())) for v in xvals], dtype=np.int64)
@@ -492,11 +562,11 @@ def _optional_str(a):
 
 
 def read_sweep_npz(path):
-	"""Read a format-3 .npz into the in-memory sweep dict."""
+	"""Read a format-3 or -4 .npz into the in-memory sweep dict (Vpsi as stored, not converted)."""
 	with np.load(path, allow_pickle=False) as z:
 		d = {k: z[k] for k in z.files}
-	if str(d.get("format")) != SWEEP_FORMAT or int(d["format_version"]) != NPZ_FORMAT_VERSION:
-		raise ValueError(f"{path} is not a fires-sweep format {NPZ_FORMAT_VERSION} file")
+	if str(d.get("format")) != SWEEP_FORMAT or int(d["format_version"]) not in READABLE_NPZ_VERSIONS:
+		raise ValueError(f"{path} is not a fires-sweep format {READABLE_NPZ_VERSIONS} file")
 	windows = [str(w) for w in d["windows"]]
 	quantities = [str(q) for q in d["quantities"]]
 	keys = [str(k) for k in d["micro_var_keys"]]
@@ -572,10 +642,11 @@ def _read_sweep_pickle(path):
 
 def load_sweep(path):
 	"""
-	Load a sweep file into the in-memory dict: a format-3 .npz, or a pickle written by any
-	earlier FIRES version (read without importing the FIRES classes it names).
+	Load a sweep file into the in-memory dict: a format-3/4 .npz, or a pickle written by any
+	earlier FIRES version (read without importing the FIRES classes it names). Vpsi of older
+	files is converted to the current definition (convert_legacy_vpsi).
 	"""
 	if str(path).endswith(".npz"):
-		return read_sweep_npz(path)
-	return _read_sweep_pickle(path)
+		return convert_legacy_vpsi(read_sweep_npz(path))
+	return convert_legacy_vpsi(_read_sweep_pickle(path))
 
